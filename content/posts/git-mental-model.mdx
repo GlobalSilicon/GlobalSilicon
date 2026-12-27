@@ -1,0 +1,115 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# The Git Mental Model: Commits, Branches, and Merges Finally Click
+
+Almost every programmer has a Git story involving panic. A merge goes sideways at midnight. A commit vanishes. A branch contains work that should not be there, or lacks work that should. The commands were memorized, the output was inscrutable, and the recovery involved copying the whole folder somewhere safe and starting over. This is not a personal failing. Git's interface exposes its internal machinery with unusual honesty, and if nobody gave you the mental model underneath, the commands feel like spells: sometimes they work, and you never know why.
+
+This article gives you the model. Git is not a backup tool, not a folder of diffs, and not a time machine, though it can serve as all three. Git is a content-addressed database of snapshots, with movable labels pointing into a graph of history. Hold that sentence clearly and branches, merges, rebases, resets, and the reflog all become predictable operations on a structure you can picture. The spells turn into arithmetic.
+
+<KeyTakeaways items={["Git stores snapshots of your whole project, identified by hashes of their content, not diffs between versions.", "A commit points to a tree snapshot, its parent commits, and metadata; history is a directed graph of commits.", "Branches and tags are just movable labels pointing at commits, which is why creating a branch is instant and cheap.", "Merging combines histories and creates a merge commit; rebasing replays commits to create a linear history with new hashes.", "Almost nothing committed is ever truly lost, because the reflog remembers where labels pointed."]} />
+
+## Snapshots, not diffs
+
+The first misconception to retire is that Git stores changes. Other version control systems historically stored a base file plus a series of diffs. Git stores snapshots. Each commit records the complete state of every tracked file at that moment, conceptually if not literally. Under the hood, Git deduplicates aggressively: files are stored as blob objects identified by the hash of their contents, so an unchanged file across a thousand commits is stored once, and identical files in different folders share storage. Packfiles compress objects further. But the model you should reason with is snapshots, because that is what commits mean.
+
+Three object types do most of the work. A blob holds file contents, with no name attached. A tree holds a directory listing: names mapped to blobs and subtrees. A commit holds a pointer to a root tree, pointers to parent commits, author and committer information, and a message. Every object is named by the SHA hash of its content, historically SHA-1 and increasingly SHA-256 in newer repositories. Content addressing has a beautiful consequence: the name of an object guarantees its contents. If two repositories have an object with the same hash, they have the same object, which is how Git synchronizes efficiently and detects corruption.
+
+```bash
+# Look inside the object database
+git cat-file -p HEAD          # show the current commit object
+git cat-file -p HEAD^{tree}   # show its root tree
+git ls-tree -r HEAD           # list every file in the snapshot
+```
+
+Run those commands in any repository and the abstraction becomes concrete. HEAD resolves to a commit, the commit names a tree, the tree names blobs. There is no magic folder of patches. There is a database of immutable objects, each named by its content.
+
+<Callout title="Immutable is the key word">
+Objects in Git never change. Editing a file and committing creates new blobs, new trees, and a new commit. History is not rewritten by editing; it is extended by adding. Even operations that look like rewriting, such as rebase, create new objects and move labels, leaving the old objects in place.
+</Callout>
+
+## Commits form a graph
+
+Each commit points to its parent, or to two parents for a merge, or to none for the very first commit. Follow the parent pointers and you get history: not a line, but a directed acyclic graph. Work diverges when two commits share a parent, and converges when a merge commit has both as parents. This graph is the real repository. Everything else, branches, HEAD, the index, the working tree, is machinery for navigating and extending it.
+
+That framing dissolves common confusion. A commit is not on a branch in the way a file is in a folder. A commit is reachable from a branch label by following parents, and the same commit is usually reachable from many branches. Deleting a branch deletes a label, not the commits, which remain as long as something else reaches them, and even then they linger until garbage collection. Cherry-picking copies a change by creating a new commit with the same diff but a different parent and therefore a different hash. The graph model predicts all of this without special cases.
+
+## Branches are labels, HEAD is a pointer
+
+A branch is a movable label pointing at a commit. That is all. Creating a branch writes a small reference file containing a hash; it copies nothing, which is why branching in Git is instant and why the workflow culture encourages branching freely. Committing while on a branch advances the label to the new commit. HEAD is a pointer to your current position, usually pointing at a branch, which points at a commit. When you check out a branch, Git updates HEAD, then makes your working tree match the snapshot that branch points to.
+
+Detached HEAD, the state that produces such alarming warnings, simply means HEAD points directly at a commit instead of at a branch. You can look around and even commit there, but no branch label will advance to remember your new commits. If you then switch away, those commits become unreachable from any label, though the reflog still knows where HEAD has been. The fix is equally simple once understood: create a branch at that commit to give the work a label. The warning is Git saying, honestly, that nothing is naming your current position.
+
+| Concept | What it actually is | Consequence |
+| --- | --- | --- |
+| Blob | File contents, named by hash | Identical contents stored once |
+| Tree | Directory listing of names to objects | A snapshot is a tree of trees |
+| Commit | Tree pointer, parents, metadata, message | History is a graph of snapshots |
+| Branch | Movable label pointing at a commit | Branching is instant and free |
+| Tag | Label that does not move | Marks releases and milestones |
+| HEAD | Pointer to your current position | Detached HEAD means no label follows you |
+| Index | Staging area snapshot being prepared | You choose exactly what the next commit contains |
+
+## The three trees: working directory, index, HEAD
+
+Day-to-day Git confusion often comes from the three states a file can be in. The working directory is the files on disk you edit. The index, or staging area, is the snapshot being prepared for the next commit. HEAD is the last commit. When you run git add, you copy file contents from the working directory into the index, creating blobs in the database immediately. When you run git commit, Git turns the index into a tree and creates a commit pointing at it. Committing does not look at your working directory at all; it commits the index.
+
+This explains behaviors that otherwise seem arbitrary. Editing a file after adding it means the index holds the older version, and the commit will contain the older version while your working copy keeps the newer edits. Partial staging, adding some hunks of a file and not others, works because the index is a full snapshot you can shape independently. git status compares all three states and reports the differences: staged changes are index versus HEAD, unstaged changes are working directory versus index. git diff shows the second comparison; git diff --staged shows the first. Once you see three snapshots being compared pairwise, the output stops being cryptic.
+
+```bash
+git status            # compare working tree, index, and HEAD
+git add src/app.js    # copy this file into the index snapshot
+git diff              # working tree vs index: not yet staged
+git diff --staged     # index vs HEAD: what the next commit will contain
+git commit -m "Fix the parser"   # turn the index into a commit
+```
+
+## Merging: combining graphs
+
+When two branches diverge from a common ancestor and you merge one into the other, Git finds the merge base, the best common ancestor commit. It then performs a three-way merge: for each file, compare the base version, your version, and their version. If only one side changed a region, take that change. If both sides changed the same region differently, Git cannot decide, and you get a conflict, which is not an error but a request for judgment. The result becomes a merge commit with two parents, recording that history converged here.
+
+If the branch you merge into has not moved since the other branch diverged, Git can fast-forward: simply slide the label forward to the newer commit, no merge commit needed. That is why merges sometimes produce a merge commit and sometimes do not, a mystery that evaporates once branches are labels and history is a graph. The --no-ff flag forces a merge commit anyway, which some teams prefer because it preserves the visible shape of feature work in history.
+
+Conflicts deserve a calmer reputation. A conflict means both sides edited overlapping lines, and any tool would need a human decision. Git marks the competing versions in the file, you edit it into the correct combined state, add the file, and commit. Tools help, but the model is simple: you are authoring the snapshot that the merge commit will point to. Nothing is broken; the graph is waiting for you to supply one tree it cannot derive.
+
+## Rebasing: replaying commits
+
+Rebase answers a different desire: a linear history. Rebasing your branch onto an updated main branch takes your commits, sets them aside, moves your branch label to the new base, and replays each commit's changes on top, creating new commits with new hashes. The changes are the same; the parents are different, so the identities differ. The result reads as if you had started your work from the latest main all along.
+
+The golden rule follows directly from the model: do not rebase commits that other people have based work on. Because rebasing creates new commit objects, collaborators holding the old ones now have a divergent graph describing the same changes twice, and reconciling that is painful. Rebase your own unpublished work freely to keep history tidy. Merge shared work to preserve what actually happened. Teams argue about merge versus rebase as if it were taste, and partly it is, but the underlying trade is clear: merging preserves true history including its branches, rebasing produces a cleaner story at the cost of rewriting identities.
+
+Interactive rebase extends the same idea: reorder, squash, edit, or drop commits before sharing them. Squashing five work-in-progress commits into one well-described commit is history editing in service of the next reader. The model tells you why it is safe before pushing and hazardous after: labels move, objects persist, and other people's graphs reference the old objects.
+
+<Callout title="Reset, revert, and checkout are different tools" tone="orange">
+Revert creates a new commit that undoes an old one, safe for shared history. Reset moves a branch label backward, rewriting what the branch points to. Checkout moves HEAD and updates your working tree. Naming which pointer each command moves removes most of the fear.
+</Callout>
+
+## Remotes are just other repositories
+
+A remote is another copy of the object database, usually on a server, with its own labels. Fetching downloads objects you lack and updates your remote-tracking labels, such as origin/main, which record where the remote's branches were when you last looked. Pulling is fetch plus merge, or fetch plus rebase if configured. Pushing uploads objects and asks the remote to move its labels, which it refuses if doing so would discard commits, the famous non-fast-forward rejection. That rejection is the graph model protecting history: the remote label would have to jump sideways, orphaning commits.
+
+This distributed design means your clone contains the full history, so log, blame, bisect, and branching all work offline at full speed. It also means there is no central truth except by convention: main on the server is authoritative because the team agrees it is, not because Git enforces a hierarchy. Forks, mirrors, and backups are all the same operation, another copy of the graph.
+
+Git bisect deserves special mention as the model paying dividends. Given a known good commit and a known bad commit, bisect binary-searches the graph between them, checking out midpoints for you to test, and finds the exact commit that introduced a bug in logarithmic steps. It works because history is a searchable graph of complete snapshots, each one buildable and testable in principle.
+
+## Recovery: almost nothing is lost
+
+The most comforting consequence of immutability is recoverability. Committed work that seems deleted is usually just unlabeled. The reflog records every position HEAD and branch labels have held locally, so you can find the hash of where you were before a bad reset, a botched rebase, or an accidental branch deletion, and put a label back on it.
+
+```bash
+git reflog                       # where has HEAD been?
+git branch rescue HEAD@{2}       # label an earlier position to keep it
+git reset --hard ORIG_HEAD       # undo a merge or rebase that just happened
+```
+
+Objects only disappear when garbage collection prunes unreachable ones, typically after weeks, and even then only those no label or reflog entry reaches. The genuinely unrecoverable losses are uncommitted changes overwritten in the working directory, because those were never turned into objects. The practical lesson is to commit early and often on a branch, even messily. Commits are cheap, immutable, and recoverable; uncommitted work is none of those. You can always squash the mess later, before sharing.
+
+## Habits the model suggests
+
+Small, frequent commits with messages explaining why, because each commit is a snapshot a future debugger will bisect through. Branches for anything experimental, because labels are free. Fetch before you merge, and look at the graph with git log --graph --oneline --all when confused, because seeing the graph beats guessing. Stage deliberately and read the staged diff, because the index is the commit you are about to make. Rebase private work, merge shared work, revert rather than reset anything public. And when something goes wrong, stop, look at the reflog, and remember that you are moving labels on a graph of immutable snapshots. Panic is optional once the model clicks. The folder-copy backup can retire.
+
+## Try it yourself
+
+Compare versions, draft documentation, and generate identifiers with these free tools.
+
+<ToolBox tools={[{ name: 'Code Diff Checker', href: 'https://meridianparagon.com/code-diff-checker', note: 'Compare code versions before committing them' }, { name: 'Text Diff', href: 'https://meridianparagon.com/text-diff', note: 'Diff commit messages, docs, or config text' }, { name: 'Markdown Editor', href: 'https://meridianparagon.com/markdown-editor', note: 'Write and preview README files and changelogs' }, { name: 'Cron Expression Explainer', href: 'https://meridianparagon.com/cron-expression-explainer', note: 'Decode schedules for CI and automation jobs' }, { name: 'UUID Generator', href: 'https://meridianparagon.com/uuid-generator', note: 'Generate unique identifiers for tests and fixtures' }]} />

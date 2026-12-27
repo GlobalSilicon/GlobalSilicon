@@ -1,0 +1,108 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# TCP vs UDP: Choosing the Right Transport for Your Application
+
+Every packet your application sends across a network rides on a decision made, consciously or not, between two transports designed in the 1970s and 1980s: TCP and UDP. TCP is the careful courier who requires a signature, tracks every parcel, and re-delivers anything that goes missing. UDP is the friend who tosses postcards into a mailbox and trusts the universe. Neither is "better." They are answers to different questions, and choosing wrongly produces a specific, recognizable kind of pain: either an application that stutters and lags because it is waiting for data that no longer matters, or one that silently loses information it absolutely needed.
+
+This guide explains what each protocol actually guarantees, what those guarantees cost in latency and complexity, and how real systems — video calls, games, DNS, the modern web — make the choice. By the end you will have a decision framework you can apply to your own application, plus an understanding of the newer protocols, like QUIC, that blur the old boundary.
+
+<KeyTakeaways items={["TCP guarantees reliable, ordered delivery of a byte stream, at the cost of handshakes, retransmission delays, and head-of-line blocking.", "UDP guarantees almost nothing: no delivery, no order, no duplicate protection — which makes it fast and simple for time-sensitive data.", "Choose based on what a lost packet means: if stale data is worthless, UDP; if every byte must arrive in order, TCP.", "Modern systems often build reliability selectively on top of UDP, as QUIC and WebRTC do.", "Most application bugs blamed on the transport are really framing, buffering, or timeout mistakes in application code."]} />
+
+## What the transport layer is for
+
+IP, the network layer, moves packets from host to host on a best-effort basis. Packets can be lost, duplicated, reordered, or delayed, and IP makes no apologies. The transport layer sits above IP and decides how much of that chaos to hide from your application. TCP hides nearly all of it. UDP hides almost none of it, adding only port numbers — so multiple applications can share one IP address — and an optional checksum.
+
+That framing is the key insight: UDP is not a broken TCP. It is a deliberate minimalism. TCP is not a slow UDP. It is a large amount of machinery — sequence numbers, acknowledgments, retransmission timers, congestion control, flow control — purchased with latency and complexity to buy certainty. The engineering question is always whether your application needs that certainty, and if so, whether it needs all of it or only some.
+
+## TCP: the reliable byte stream
+
+TCP presents your application with a stream of bytes that arrives complete, in order, and exactly once, or the connection fails loudly. To deliver that promise it performs several jobs at once.
+
+Connection setup comes first. Before any data flows, TCP performs a three-way handshake — SYN, SYN-ACK, ACK — costing one round trip. If TLS runs on top, add another round trip or two before the first application byte. On a connection across an ocean with a 150-millisecond round trip, that is a noticeable tax on short interactions, and it is why connection reuse and pooling matter so much for HTTP.
+
+Once connected, every byte is numbered. The receiver acknowledges what it has received, and the sender retransmits anything unacknowledged after a timeout, or sooner if duplicate acknowledgments hint at loss. The receiver buffers out-of-order segments and delivers bytes to the application strictly in sequence. This produces TCP's most important and most misunderstood behavior: head-of-line blocking. If packet number 100 is lost but 101 through 140 arrive fine, the application sees nothing past 99 until the retransmission lands. The data is present, sitting in a kernel buffer, but the ordering guarantee forbids delivering it. For a file download, that pause is irrelevant. For a live video call, it means the picture freezes to wait for a frame whose moment has already passed.
+
+TCP also protects the network and the receiver. Flow control uses a sliding window so a fast sender cannot overwhelm a slow receiver. Congestion control — algorithms with names like Cubic and BBR — probes for available bandwidth and backs off when loss suggests the path is saturated. This is a civic virtue: TCP flows share bottleneck links reasonably fairly. It also means TCP throughput ramps up gradually on new connections, another reason short-lived connections underperform.
+
+Finally, TCP has no concept of message boundaries. If you send two 100-byte writes, the receiver might read 200 bytes at once, or 50 bytes four times. Applications must frame their own messages with lengths or delimiters. A surprising share of "TCP is unreliable" bug reports are actually framing bugs where code assumed one read equals one message.
+
+```text
+TCP sender                          TCP receiver
+    | ---- SYN --------------------> |
+    | <--- SYN-ACK ----------------- |
+    | ---- ACK --------------------> |   connection open (1 RTT)
+    | ---- data seq=1..1000 -------> |
+    | ---- data seq=1001..2000 ----> |   (lost in transit)
+    | ---- data seq=2001..3000 ----> |   buffered, not delivered
+    | <--- ACK 1001 (duplicate) ---- |
+    | ---- retransmit 1001..2000 --> |
+    | <--- ACK 3001 ---------------- |   app finally sees 1001..3000
+```
+
+## UDP: datagrams and freedom
+
+UDP sends discrete datagrams. Each send produces one packet with clear boundaries, and each receive returns exactly one datagram. There is no handshake, no acknowledgment, no retransmission, no ordering, and no congestion control. A datagram may arrive late, twice, out of order, or never. The header is eight bytes, against TCP's twenty-plus, and the kernel work per packet is minimal.
+
+What you get in exchange is control and timeliness. Your application decides what loss means. For a voice call, a lost 20-millisecond audio packet is best concealed and forgotten; retransmitting it would insert a hiccup worse than the gap. For a game, the newest player position supersedes all older ones, so delivering a stale position reliably is actively harmful. UDP lets the application express "latest wins," a semantics TCP's ordered stream cannot represent.
+
+The freedom comes with responsibilities that beginners underestimate. If your UDP application sends faster than the path allows, nothing slows it down; it will cause loss for itself and others, and on the public internet, unresponsive flows are considered antisocial and may be throttled by providers. Message size matters too: datagrams larger than the path MTU get fragmented at the IP layer, and losing one fragment loses the whole datagram, multiplying loss rates. Practical UDP protocols keep packets under roughly 1,200 bytes, add their own sequence numbers and timestamps, and implement at least basic rate adaptation. In other words, serious UDP applications rebuild selected pieces of TCP — the pieces they actually need, tuned to their semantics.
+
+<Callout title="The deciding question">
+Ask what should happen when a packet is lost. If the correct answer is "wait and get it again," you want TCP. If the correct answer is "forget it and move on to fresher data," you want UDP. Almost every transport decision reduces to this.
+</Callout>
+
+## Side by side
+
+| Property | TCP | UDP |
+| --- | --- | --- |
+| Delivery guarantee | Yes, retransmits until success or failure | No, best effort |
+| Ordering | Strictly in order | Arrival order, may reorder |
+| Duplicates | Suppressed | Possible |
+| Connection setup | Three-way handshake, one round trip | None, send immediately |
+| Message boundaries | None, byte stream | Preserved per datagram |
+| Congestion control | Built in (Cubic, BBR, etc.) | None, application is responsible |
+| Head-of-line blocking | Yes, one loss stalls the stream | No, each datagram is independent |
+| Header size | 20 bytes minimum | 8 bytes |
+| Typical latency profile | Higher, especially under loss | Lowest possible |
+| Multicast/broadcast | Not supported | Supported |
+
+## Where each one wins in the real world
+
+The web runs on TCP (and increasingly on QUIC, discussed below) because a web page with a missing chunk is broken, and order matters for parsing. Email, file transfer, database connections, SSH, and virtually every request-response API belong on TCP for the same reason: correctness dominates, and the data does not expire.
+
+DNS is the classic UDP success story. A typical query is a single small packet, and a single small response. Doing a TCP handshake would triple the packets and add a round trip to every lookup. If a UDP query is lost, the resolver simply retries — reliability at the application layer, exactly as much as needed. DNS falls back to TCP for large responses, a nice example of using both transports in one protocol, each where it fits.
+
+Real-time media — voice calls, video conferencing, live streaming with low latency — uses UDP, usually via RTP, because timeliness beats completeness. A video frame that arrives 400 milliseconds late is not late data; it is wrong data. These systems add jitter buffers to smooth arrival times, forward error correction to reconstruct some losses without retransmission, and adaptive bitrates to respect congestion. Multiplayer games similarly send state snapshots over UDP many times per second, interpolating between them, while using reliable channels for events like chat messages or purchases that must not vanish.
+
+| Application | Transport | Reason |
+| --- | --- | --- |
+| Web browsing, APIs | TCP (or QUIC) | Every byte matters, order matters |
+| Email, file transfer | TCP | Completeness is the whole point |
+| DNS queries | UDP, TCP fallback | One packet each way; retry is cheap |
+| Voice and video calls | UDP (RTP/WebRTC) | Late data is useless data |
+| Multiplayer games | UDP plus selective reliability | Fresh state supersedes old state |
+| Live telemetry, metrics | Often UDP | Losing one sample among thousands is fine |
+| Financial transactions | TCP | Loss or duplication is unacceptable |
+
+## The hybrid era: QUIC and selective reliability
+
+For decades the choice felt binary, but modern protocol design has moved the interesting work on top of UDP. QUIC, the transport beneath HTTP/3, runs over UDP and provides reliable streams — but many independent streams multiplexed on one connection, so loss in one stream does not block the others. It folds the TLS handshake into connection setup, cutting round trips, and supports connection migration when a phone switches from Wi-Fi to cellular. WebRTC similarly builds encrypted media and optional reliable data channels over UDP.
+
+The lesson is not that UDP "won." It is that the valuable parts of TCP — reliability, congestion control, security — are separable from its rigid single ordered stream. When you need custom semantics, building on UDP (or adopting QUIC) lets you choose your guarantees à la carte. When you do not, TCP gives you forty years of tuned, battle-tested machinery for free. Writing your own reliable transport over UDP because TCP felt slow is a rite of passage that usually ends in rediscovering why TCP behaves as it does, one painful edge case at a time.
+
+## A practical decision framework
+
+Start with TCP by default. It is the right answer for the majority of applications, it is supported everywhere, firewalls and NATs handle it predictably, and every language's standard library makes it easy. Move to UDP only when you can articulate a specific requirement TCP cannot meet: data that expires, latency budgets measured in tens of milliseconds under loss, one-to-many multicast delivery, or a request-response pattern so small that handshake overhead dominates.
+
+If you do choose UDP, budget for the work you are taking on. Add sequence numbers so you can detect loss and reordering. Decide your retransmission policy per message type — perhaps none for state, acknowledgments for events. Implement rate control so you are a good citizen on shared links. Keep datagrams small enough to avoid fragmentation. Handle duplicates idempotently. And test under simulated loss, delay, and reordering, because a UDP application tested only on a perfect local network has not really been tested.
+
+Whichever you choose, measure under realistic conditions. Tools that inject latency and packet loss into a test network will reveal head-of-line stalls, timeout misconfigurations, and bufferbloat that a pristine office LAN hides. The transport decision is ultimately an empirical one: model what loss means for your data, pick the protocol whose guarantees match that meaning, and verify with numbers.
+
+<Callout title="Common trap" tone="orange">
+Turning off Nagle's algorithm (TCP_NODELAY) or enlarging socket buffers can fix latency surprises without abandoning TCP. Before rewriting on UDP, check whether small writes are being coalesced or your application is reading too slowly and filling buffers.
+</Callout>
+
+TCP and UDP endure because they encode two honest answers to an unreliable network: guarantee everything and accept the wait, or guarantee nothing and keep moving. Know which answer your application needs, and the choice makes itself.
+
+<ToolBox tools={[{name:'CIDR Calculator', href:'https://meridianparagon.com/cidr-calculator', note:'Work out subnets and address ranges for your network'}, {name:'DNS Lookup', href:'https://meridianparagon.com/dns-lookup', note:'Inspect the records behind a hostname'}, {name:'IP Lookup', href:'https://meridianparagon.com/ip-lookup', note:'Check details for an IP address'}, {name:'API Tester', href:'https://meridianparagon.com/api-tester', note:'Send requests and inspect responses and timing'}, {name:'Unix Timestamp Converter', href:'https://meridianparagon.com/unix-timestamp-converter', note:'Decode packet capture timestamps into readable dates'}]} />

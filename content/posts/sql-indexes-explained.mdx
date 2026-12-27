@@ -1,0 +1,146 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# SQL Indexes Explained: Why Your Query Is Slow and How to Fix It
+
+Every developer has lived through the same small horror story. A query that ran instantly on a laptop with a few hundred test rows goes to production, meets a table with forty million rows, and suddenly takes eleven seconds. The dashboard spins. The API times out. Someone in a chat channel types the five most expensive words in software: "It worked on my machine." Nine times out of ten, the villain is not the database engine, the network, or a mysterious cloud gremlin. The villain is a missing index — or, just as often, an index that exists but cannot be used the way the query is written.
+
+Indexes are the single highest-leverage performance tool in relational databases. They are also widely misunderstood. Developers add them by folklore ("index every foreign key"), fear them for the wrong reasons ("indexes slow down writes, so avoid them"), or sprinkle them like seasoning until the database spends more time maintaining indexes than answering questions. This guide explains what an index actually is, how the database decides to use one, why your query might be ignoring the index you already built, and how to design indexes deliberately instead of hopefully. The examples use PostgreSQL syntax, but the concepts transfer almost unchanged to MySQL, SQLite, SQL Server, and Oracle.
+
+<KeyTakeaways items={["An index is a sorted, searchable copy of selected columns that lets the database jump to matching rows instead of scanning the whole table.", "B-tree indexes answer equality and range questions in logarithmic time; they are the default and usually the right choice.", "Column order in a composite index matters enormously: equality columns first, then the range or sort column.", "Functions, type mismatches, leading wildcards, and low selectivity can silently disable an index.", "Every index speeds up some reads and taxes every write, so measure with EXPLAIN ANALYZE before and after."]} />
+
+## The library problem: scanning versus looking up
+
+Imagine a library with a million books shelved in the order they arrived. Someone asks for every book by a particular author. Without a catalog, your only option is to walk every shelf and check every spine. That is a sequential scan, also called a full table scan: the database reads every row, tests your condition, and keeps the matches. For a small table this is genuinely the fastest approach, because reading pages in order is cheap and there is no overhead. For a large table where you need twelve rows out of forty million, it is a disaster.
+
+An index is the library catalog. It is a separate data structure that stores the values of one or more columns in sorted order, each entry pointing back to the full row. To find an author, you look in the catalog, jump straight to the right neighborhood, and collect the handful of shelf locations. The database reads a few pages instead of a few hundred thousand. That is the entire idea; everything else is engineering detail about how to keep that catalog small, sorted, and fast to search while rows are constantly inserted, updated, and deleted.
+
+The dominant structure for this job is the B-tree, a balanced tree where each node holds many keys and points to many children. Because the fan-out is huge — hundreds of keys per node — the tree is remarkably shallow. A B-tree over a hundred million rows is typically only four or five levels deep, which means finding any value takes four or five page reads, most of which will be cached in memory. Doubling the table adds almost nothing to lookup cost. That logarithmic behavior is why a well-indexed query feels instant at almost any scale, and why the difference between indexed and unindexed is not 20 percent but often a factor of a thousand.
+
+<Callout title="The one-sentence mental model">
+An index trades disk space and a little write speed for the ability to find rows by jumping instead of scanning. If a query is slow and the table is big, ask first whether the database is jumping or scanning.
+</Callout>
+
+## Anatomy of a slow query
+
+Consider an orders table in an e-commerce system. The application frequently asks for a customer's recent orders:
+
+```sql
+SELECT id, status, total_cents, created_at
+FROM orders
+WHERE customer_id = 481516
+ORDER BY created_at DESC
+LIMIT 20;
+```
+
+With no index on `customer_id`, PostgreSQL has no shortcut. It scans the entire table, filters, sorts the survivors, and returns twenty rows. Run `EXPLAIN ANALYZE` and the plan tells the story plainly:
+
+```text
+Limit  (cost=812340.11..812340.16 rows=20) (actual time=4210.882..4210.901 rows=20)
+  ->  Sort  (cost=812340.11..812341.42 rows=523) (actual time=4210.870..4210.885 rows=20)
+        Sort Key: created_at DESC
+        ->  Seq Scan on orders  (cost=0.00..812322.00 rows=523)
+              (actual time=0.412..4201.337 rows=523)
+              Filter: (customer_id = 481516)
+              Rows Removed by Filter: 41999477
+Planning Time: 0.214 ms
+Execution Time: 4210.955 ms
+```
+
+The giveaway is "Rows Removed by Filter: 41999477". The database read forty-two million rows to keep five hundred. Now add a composite index that matches the shape of the question — equality on the customer, then ordering by time:
+
+```sql
+CREATE INDEX idx_orders_customer_created
+    ON orders (customer_id, created_at DESC);
+```
+
+The same query now plans as an index scan that walks the index in order, stops after twenty entries, and never sorts at all. Execution time typically falls from seconds to well under a millisecond. Notice that the index did two jobs at once: it located the customer's rows and delivered them pre-sorted. That double duty is the hallmark of a well-designed index, and it is why index design starts from the query, not from the table.
+
+## Composite indexes and the leftmost-prefix rule
+
+A composite index covers several columns, and its entries are sorted by the first column, then the second, then the third — exactly like a phone book sorted by last name, then first name. This ordering creates the leftmost-prefix rule: the index can be used efficiently for conditions on the first column, or the first two, or all three, but a condition on the second column alone is nearly useless, because those values are scattered across the whole structure. Searching a phone book for everyone named "Alex" without a last name means reading every page.
+
+This rule has a practical corollary that saves a lot of redundant indexes. An index on `(customer_id, created_at)` already serves queries that filter only on `customer_id`, so a separate single-column index on `customer_id` is usually waste. The reverse is not true: an index on `(created_at, customer_id)` does not help a query that filters only by customer. When you design a composite index, put equality columns first, in any order among themselves, and put the column used for a range condition or sorting last. The reason is subtle but decisive: once a range condition is applied to a column, the sorted order beyond that point no longer lines up neatly for the columns after it. Equality columns pin down an exact slice of the index; the final column can then be scanned in order within that slice.
+
+| Query shape | Good index | Why it works |
+| --- | --- | --- |
+| `WHERE customer_id = ?` | `(customer_id)` | Direct jump to the customer's slice |
+| `WHERE customer_id = ? ORDER BY created_at DESC` | `(customer_id, created_at DESC)` | Slice is already sorted; no sort step |
+| `WHERE customer_id = ? AND status = ?` | `(customer_id, status)` | Both equalities narrow the slice |
+| `WHERE created_at >= ?` | `(created_at)` | Range scan over a contiguous segment |
+| `WHERE status = ? AND created_at >= ?` | `(status, created_at)` | Equality first, range last |
+
+## Covering indexes: answering from the catalog alone
+
+Normally an index entry points to the full row, and the database must fetch that row to get the remaining columns — a second trip per match, often to a random place on disk. If the index happens to contain every column the query needs, the database can answer entirely from the index. PostgreSQL calls this an index-only scan, and it can be dramatically faster for hot queries, especially when the index fits in memory while the table does not.
+
+You can encourage this with the `INCLUDE` clause, which attaches extra columns to the index payload without making them part of the sort key:
+
+```sql
+CREATE INDEX idx_orders_customer_created_covering
+    ON orders (customer_id, created_at DESC)
+    INCLUDE (status, total_cents);
+```
+
+Now the recent-orders query reads only the index. The trade-off is size: every included column makes the index bigger, slower to update, and less likely to stay cached. Covering indexes are a scalpel for your few most frequent queries, not a default for everything. A useful rule of thumb is to cover queries that run thousands of times per minute and return few rows, and to leave the rest lean.
+
+## Why your existing index is being ignored
+
+The most frustrating performance bug is the index that exists and is still not used. There are a handful of recurring causes, and recognizing them will save you hours.
+
+First, functions wrapped around the indexed column defeat the index, because the index stores raw values, not function results. `WHERE lower(email) = 'a@example.com'` cannot use a plain index on `email`. The fix is an expression index that stores the computed value: `CREATE INDEX ON users (lower(email))`. The same logic applies to date truncation, casting, and arithmetic on the column. Move the computation to the constant side of the comparison whenever you can; `WHERE created_at >= CURRENT_DATE - INTERVAL '7 days'` is index-friendly, while wrapping `created_at` in a function is not.
+
+Second, implicit type mismatches quietly break index usage in some engines. Comparing a text column to an integer literal, or a timestamp column to a string in the wrong format, can force a cast on every row. Keep parameter types aligned with column types, especially when an ORM generates the SQL for you.
+
+Third, pattern matching has limits. A B-tree can accelerate `LIKE 'abc%'` because a prefix defines a contiguous range, but `LIKE '%abc'` asks for a suffix, which sorted order cannot help with. For substring and full-text search you need a different tool — trigram indexes, full-text indexes, or a dedicated search engine.
+
+Fourth, selectivity matters. If a condition matches 40 percent of the table, the planner will often choose a sequential scan on purpose, because hopping between index and table for that many rows is slower than reading the table straight through. This is not a bug; it is the optimizer doing arithmetic you would agree with. An index on a boolean `is_active` column where 99 percent of rows are active is mostly dead weight — unless it is a partial index, which brings us to one of the most underused features in SQL.
+
+## Partial, unique, and other specialized indexes
+
+A partial index covers only the rows matching a condition. If your application constantly queries pending jobs from a table where 99 percent of rows are completed history, index only the pending slice:
+
+```sql
+CREATE INDEX idx_jobs_pending
+    ON jobs (run_at)
+    WHERE status = 'pending';
+```
+
+This index stays tiny and cache-resident no matter how large the history grows, and writes to completed rows do not touch it at all. Partial indexes are also perfect for soft-delete patterns (`WHERE deleted_at IS NULL`) and for enforcing uniqueness among live rows only.
+
+Unique indexes deserve mention because they are constraints wearing an index costume. `CREATE UNIQUE INDEX ON users (email)` both speeds up lookups and guarantees no duplicates, with the guarantee enforced atomically under concurrency — something application-level checks can never promise. When correctness depends on uniqueness, the unique index is not an optimization; it is the mechanism.
+
+Beyond B-trees, most databases offer specialized structures. Hash indexes answer pure equality slightly faster but cannot do ranges or ordering, so they rarely win. GiST and SP-GiST handle geometric and nearest-neighbor searches. GIN indexes power full-text search and JSON containment queries, indexing every element inside arrays and documents. BRIN indexes summarize huge, naturally ordered tables — time-series data appended in order — in a tiny footprint. You may go years without needing these, but knowing they exist prevents the classic mistake of forcing a B-tree to do a job it was never shaped for.
+
+| Index type | Best for | Weakness |
+| --- | --- | --- |
+| B-tree | Equality, ranges, sorting, prefixes | Substring search, huge low-selectivity scans |
+| Hash | Pure equality only | No ranges, no ordering |
+| GIN | Full-text, JSON, arrays | Slower writes, larger size |
+| GiST | Geometry, nearest neighbor | More complex, slower than B-tree for scalars |
+| BRIN | Massive append-only ordered tables | Only works when physical order matches values |
+| Partial B-tree | Hot subsets of big tables | Query condition must match the predicate |
+
+## The cost side: writes, space, and maintenance
+
+Indexes are not free, and pretending otherwise leads to tables with thirty indexes where every insert updates thirty structures. Each index adds work to inserts, updates that touch indexed columns, and deletes. It consumes disk and, more importantly, memory that could cache data. It must be vacuumed, analyzed, and occasionally rebuilt if it bloats. A table that is written far more often than it is read by indexed columns — an append-only event log queried by time range, say — should carry very few indexes.
+
+The mature approach is to treat indexes as a budget. Start with primary keys and the foreign keys you actually join or filter on. Add indexes in response to measured slow queries, not speculation. Periodically audit for unused indexes — PostgreSQL exposes usage statistics through `pg_stat_user_indexes` — and drop the ones that have not served a read in months. Dropping an unused index is a free write-performance win, and teams that never audit accumulate surprising amounts of dead weight.
+
+<Callout title="A workflow that works" tone="orange">
+Find slow queries from logs or pg_stat_statements, reproduce one with EXPLAIN ANALYZE, design the smallest index that matches its filter and sort shape, create it concurrently in production, then re-run the plan and confirm the scan type and timing actually changed. Measure, change one thing, measure again.
+</Callout>
+
+## Reading EXPLAIN without fear
+
+Query plans look intimidating, but you only need a few signals. Look for the scan type on your biggest tables: Seq Scan on a large table with a selective filter is the red flag. Compare estimated rows with actual rows; a wild mismatch means statistics are stale or the planner misunderstands your data distribution, and `ANALYZE` or extended statistics may fix it. Watch for Sort nodes feeding small limits, which a composite index can often eliminate. And check where the time actually goes — the node with the largest actual time, multiplied by its loop count, is where optimization pays.
+
+One more nuance: the planner chooses based on cost estimates, and it is usually right. If it picks a sequential scan for a query returning a third of the table, forcing an index would make things slower, not faster. The goal is not "always use an index." The goal is that the total work — pages read, rows filtered, sorts performed — is proportional to the answer size, not the table size.
+
+## A short checklist for your next slow query
+
+When a query crawls, work through this list before reaching for bigger hardware. Is there an index whose leftmost columns match the equality conditions? Is the range or sort column last in that index? Is any indexed column wrapped in a function or compared across mismatched types? Does the query return a large fraction of the table, making a scan legitimately correct? Are statistics fresh? Could a partial or covering index shrink the work further? And finally, is some other index on this table unused and taxing every write for nothing?
+
+Master those questions and you will fix the overwhelming majority of database performance problems you ever meet. Indexes are not magic, and they are not folklore. They are sorted copies of your data, maintained at a price, that let the database jump instead of scan. Design them from your queries, verify them with plans, prune them when they stop earning their keep, and your forty-million-row table will answer like it has forty rows.
+
+<ToolBox tools={[{name:'SQL Formatter', href:'https://meridianparagon.com/sql-formatter', note:'Beautify messy queries before you read the plan'}, {name:'JSON to CSV', href:'https://meridianparagon.com/json-to-csv', note:'Turn API responses into rows you can load and index'}, {name:'CSV to JSON', href:'https://meridianparagon.com/csv-to-json', note:'Convert exports back into structured data'}, {name:'JSON Formatter', href:'https://meridianparagon.com/json-formatter', note:'Inspect EXPLAIN output in JSON format'}, {name:'Code Diff Checker', href:'https://meridianparagon.com/code-diff-checker', note:'Compare query plans before and after adding an index'}]} />

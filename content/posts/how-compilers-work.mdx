@@ -1,0 +1,125 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# How Compilers Work: From Source Code to Machine Code in Five Acts
+
+Every day you write code in a language designed for human brains — with named variables, nested expressions, loops, and functions — and a machine executes it that understands none of those things. A CPU knows how to add numbers in registers, jump to addresses, and move bytes between memory and cache. It has never heard of your `for` loop. The compiler is the translator standing between those two worlds, and it is arguably the most successful piece of software engineering ever built: billions of lines of human code, converted reliably into machine instructions, optimized along the way, in seconds.
+
+Compilers have a reputation for being impenetrable, reserved for people who write dissertations about type theory. The reality is friendlier. A compiler is a pipeline of transformations, each one taking a representation of your program and producing a slightly lower-level one, until what remains is machine code. This guide follows that pipeline in five acts — lexing, parsing, semantic analysis, optimization, and code generation — using a tiny example program, so you can see exactly what happens to your code between pressing build and running the result.
+
+<KeyTakeaways items={["A compiler is a pipeline: source text becomes tokens, then a syntax tree, then a checked and optimized intermediate form, then machine code.", "Lexing splits characters into tokens; parsing arranges tokens into a tree that captures structure and precedence.", "Semantic analysis resolves names, checks types, and rejects programs that are grammatical but meaningless.", "Optimization rewrites the program into a faster equivalent, guided by analysis of how values flow.", "Code generation selects instructions, allocates registers, and emits the final binary — and modern compilers share this machinery across languages."]} />
+
+## Our example program
+
+Throughout the tour we will follow one small function, written in a C-like language:
+
+```c
+int sum_squares(int n) {
+    int total = 0;
+    for (int i = 1; i <= n; i = i + 1) {
+        total = total + i * i;
+    }
+    return total;
+}
+```
+
+It is humble code, but it contains declarations, a loop, arithmetic with operator precedence, and a return. Everything a compiler does to a million-line codebase, it also does to these seven lines — just more of it.
+
+## Act I: Lexing — characters into tokens
+
+The compiler's first job is to stop seeing your program as a stream of characters and start seeing it as a stream of tokens: the smallest meaningful units of the language. A lexer (also called a scanner or tokenizer) walks the source text, skipping whitespace and comments, and groups characters into keywords, identifiers, numbers, operators, and punctuation. Our function becomes a sequence like this:
+
+```text
+INT  IDENT(sum_squares)  LPAREN  INT  IDENT(n)  RPAREN  LBRACE
+INT  IDENT(total)  ASSIGN  NUMBER(0)  SEMICOLON
+FOR  LPAREN  INT  IDENT(i)  ASSIGN  NUMBER(1)  SEMICOLON
+IDENT(i)  LE  IDENT(n)  SEMICOLON  IDENT(i)  ASSIGN  IDENT(i)  PLUS  NUMBER(1)  RPAREN
+LBRACE  IDENT(total)  ASSIGN  IDENT(total)  PLUS  IDENT(i)  STAR  IDENT(i)  SEMICOLON  RBRACE
+RETURN  IDENT(total)  SEMICOLON  RBRACE
+```
+
+Lexing sounds trivial and mostly is, which is why it is often generated automatically from pattern rules using tools in the lex/flex family. The subtleties live at the edges: distinguishing `i++` from `i + +`, deciding whether `1..10` is a range or a malformed float, and reporting errors with accurate line and column numbers so the programmer can find the problem. A good lexer also attaches source locations to every token, because every later stage will need to point back at the original text when something is wrong. Error messages are a compiler feature, not an afterthought, and they begin here.
+
+## Act II: Parsing — tokens into structure
+
+Tokens are a flat sequence, but programs are hierarchical. The expression `total + i * i` means `total + (i * i)`, not `(total + i) * i`, because multiplication binds tighter than addition. The loop body belongs to the loop. The return statement belongs to the function. Recovering that hierarchy is parsing, and its output is the abstract syntax tree, or AST: a tree whose nodes are constructs of the language and whose shape encodes precedence and nesting.
+
+```text
+FunctionDecl sum_squares
+├── Param n : int
+└── Block
+    ├── VarDecl total = 0
+    ├── For
+    │   ├── VarDecl i = 1
+    │   ├── Condition: i <= n
+    │   ├── Increment: i = i + 1
+    │   └── Block
+    │       └── Assign total = (total + (i * i))
+    └── Return total
+```
+
+Parsers are built from a grammar: formal rules describing how constructs combine. Two great families dominate. Recursive descent parsers, hand-written functions that mirror the grammar rule by rule, power many production compilers because they are easy to debug and produce excellent error messages. Parser generators like yacc, Bison, and ANTLR compile a grammar description into a table-driven parser, trading some control for speed of development. Either way, the parser's job is purely structural. It will happily accept `return total + banana;` as a well-formed tree, because grammar does not know what a banana is. Meaning comes next.
+
+<Callout title="Syntax versus semantics">
+A sentence can be grammatical and still be nonsense. Parsing checks grammar; the next act checks meaning. Most compiler error messages you have cursed at come from one of these two stages, and knowing which helps you read them.
+</Callout>
+
+## Act III: Semantic analysis — does it mean anything
+
+Semantic analysis walks the AST and answers the questions grammar cannot. Name resolution determines what each identifier refers to, respecting scope: the `i` inside the loop is the loop variable, `total` is the local declared above, and `n` is the parameter. A symbol table records declarations as scopes are entered and exited. Type checking verifies that operations make sense — that we are not adding an integer to a function, assigning a string to an `int`, or returning the wrong type. In languages with inference, like Rust, TypeScript, or Haskell, this stage also deduces types the programmer never wrote, which is why those compilers can reject a type error three functions away from where you introduced it.
+
+This stage is where compilers earn their keep as bug-catching tools. Undeclared variables, wrong argument counts, unreachable code warnings, definite-assignment analysis ("variable may be used before it is set"), borrow checking in Rust, null-safety analysis in Kotlin and Swift — all of it lives here, operating on the tree while the program still resembles what you wrote. The output is a decorated AST: the same tree, now annotated with types, resolved references, and everything later stages need to know.
+
+## Act IV: Optimization — same program, less work
+
+Before generating machine code, most compilers translate the AST into an intermediate representation, or IR: a simpler, lower-level language of their own design, closer to assembly but still machine-independent. LLVM IR, used by Clang, Rust, and Swift, is the famous example. In IR, our loop becomes explicit blocks of simple instructions with jumps between them, and variables become immutable values in static single assignment form, which makes analysis dramatically easier.
+
+Optimization is a sequence of passes over the IR, each proving a fact about the program and rewriting it into a faster equivalent. Constant folding evaluates `2 * 3` at compile time. Dead code elimination removes computations whose results are never used. Common subexpression elimination notices that `i * i` computed twice need only be computed once. Loop-invariant code motion hoists calculations that do not change inside a loop out of it. Inlining replaces a function call with the function's body, removing call overhead and exposing new optimization opportunities across the boundary. Strength reduction replaces expensive operations with cheaper ones, turning multiplication by a constant into shifts and adds where that wins.
+
+For our little function, a good optimizer might recognize the loop entirely and replace it with the closed-form formula for the sum of squares — real compilers do perform loop idiom recognition of this kind. Even without that flourish, it will keep `total` and `i` in registers, simplify the loop condition, and eliminate every redundant load and store. The governing constraint is correctness: an optimization may change how the program computes, never what it computes, including edge cases like overflow behavior defined by the language. This is why compiler bugs are so feared, and why optimization passes are among the most carefully tested code in existence.
+
+| Pass | What it does | Example |
+| --- | --- | --- |
+| Constant folding | Evaluate constant expressions early | `60 * 60` becomes `3600` |
+| Dead code elimination | Remove unused computations | Delete a variable nobody reads |
+| Inlining | Substitute function bodies at call sites | Small getters vanish into callers |
+| Loop-invariant motion | Hoist unchanging work out of loops | Compute a length once, not per iteration |
+| Common subexpression elimination | Reuse repeated computations | Compute `a * b` once, use it twice |
+| Strength reduction | Replace costly ops with cheaper ones | Multiplication becomes shift-and-add |
+
+## Act V: Code generation — registers and instructions
+
+The final act turns optimized IR into instructions for a specific processor. Three problems dominate. Instruction selection maps IR operations to the target's instruction set, choosing, for example, a single fused multiply-add where the hardware offers one. Register allocation decides which values live in the CPU's handful of fast registers and which spill to memory — a problem formally equivalent to graph coloring, solved in practice with sophisticated heuristics, because a good allocation can change performance by double-digit percentages. Instruction scheduling reorders independent instructions to keep the processor's pipelines busy and hide memory latency, respecting every data dependency.
+
+The output is typically an object file: machine code plus metadata about symbols it defines and references. A linker then combines object files and libraries, resolves cross-references, and produces the executable. When you see a linker error about an undefined symbol, you are watching this final assembly step fail to find a piece that compilation assumed existed. Our function, fully compiled for a modern x86-64 processor, might shrink to a dozen instructions: a comparison, a loop of multiply and add, and a return — the seven lines of C, distilled.
+
+```asm
+sum_squares:
+    xor     eax, eax        ; total = 0
+    mov     ecx, 1          ; i = 1
+    cmp     edi, 1
+    jl      .done           ; if n < 1, return 0
+.loop:
+    mov     edx, ecx
+    imul    edx, ecx        ; i * i
+    add     eax, edx        ; total += i * i
+    inc     ecx             ; i++
+    cmp     ecx, edi
+    jle     .loop           ; while i <= n
+.done:
+    ret
+```
+
+<Callout title="Interpreters and JITs are cousins, not rivals" tone="orange">
+An interpreter executes the AST or bytecode directly. A just-in-time compiler, like those in Java, JavaScript, and .NET, compiles hot code to machine code while the program runs, using runtime observations a static compiler cannot have. The pipeline stages are the same; only the timing differs.
+</Callout>
+
+## Why this matters to working programmers
+
+You do not need to write a compiler to benefit from understanding one. Knowing that precedence is a parsing decision explains why parentheses are cheap insurance. Knowing that semantic analysis is where type errors originate explains why annotating a boundary clarifies a cascade of errors. Knowing that optimization assumes the language's rules — for instance, that signed overflow in C is undefined behavior the optimizer may exploit — explains a class of bugs that look like compiler malice and are actually contract violations. Knowing that registers are scarce explains why enormous functions with hundreds of live variables compile to slower code, and why splitting them helps.
+
+There is also a democratizing fact worth celebrating: compiler infrastructure is now shared. LLVM and similar projects mean a new language gets world-class optimization and code generation for dozens of processors almost for free, which is why the last fifteen years produced Rust, Swift, Kotlin, Zig, and a flowering of domain-specific languages. The five acts remain, but no one has to perform all of them alone anymore.
+
+So the next time a build succeeds, picture the pipeline: characters grouped into tokens, tokens folded into a tree, the tree checked for meaning, the meaning rewritten for speed, and the result poured into registers and instructions. Your seven lines — or your seven hundred thousand — made that journey in less time than it took to read this sentence. That quiet miracle, repeated billions of times a day, is the foundation everything else in software stands on.
+
+<ToolBox tools={[{name:'Code Diff Checker', href:'https://meridianparagon.com/code-diff-checker', note:'Compare compiler output or source versions side by side'}, {name:'Regex Tester', href:'https://meridianparagon.com/regex-tester', note:'Prototype the patterns a lexer uses to recognize tokens'}, {name:'JSON to TypeScript', href:'https://meridianparagon.com/json-to-typescript', note:'Generate types that help the type checker help you'}, {name:'CSS HTML JS Formatter', href:'https://meridianparagon.com/css-html-js-formatter', note:'Format source code before feeding it to a compiler'}, {name:'Binary Hex Text Converter', href:'https://meridianparagon.com/binary-hex-text-converter', note:'Inspect the bytes of compiled output in hex and binary'}]} />

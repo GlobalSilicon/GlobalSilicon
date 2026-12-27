@@ -1,0 +1,104 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# How Large Language Models Work: Tokens, Attention, and Prediction
+
+A large language model writes a sonnet, debugs your code, summarizes a contract, and then confidently invents a citation that does not exist. To use these systems well, neither worship nor dismissal helps; what helps is a mechanism. Underneath the fluent surface is a surprisingly describable machine: text is chopped into tokens, tokens become vectors, layers of attention let those vectors exchange information, and the whole apparatus is trained, at enormous scale, to do one thing, predict the next token. Everything else, the reasoning, the style, the errors, emerges from that setup plus the data and the training that follow.
+
+This article walks the pipeline from raw text to generated answer. It is written for readers who build with these models or simply want to know what they are talking to. No mathematics beyond intuition, but no hand-waving either: by the end you should be able to explain tokens, embeddings, attention, context windows, sampling, and why hallucination is not a bug that a patch removes but a consequence of the design that engineering must manage.
+
+<KeyTakeaways items={["Language models predict the next token, a chunk of text smaller than a word, given all previous tokens.", "Embeddings turn tokens into vectors, and transformer layers use attention to mix information between positions.", "Training adjusts billions of parameters to reduce prediction error across vast text corpora, then fine-tuning shapes behavior.", "Generation samples from a probability distribution, which is why temperature controls randomness and outputs vary.", "Fluency is not truth: models generate plausible text, so verification, retrieval, and constraints remain essential."]} />
+
+## Tokens: the atoms of text
+
+Models do not read letters or words. They read tokens, pieces of text produced by a tokenizer, commonly a variant of byte-pair encoding. Frequent words become single tokens, rare words split into fragments, and punctuation, spaces, and code symbols get their own pieces. In English, a rough rule is that one token averages about three quarters of a word, so a thousand tokens is roughly 750 words. Other languages, especially those with less training data or complex scripts, may use more tokens for the same meaning, which affects cost, speed, and how much fits in context.
+
+Tokenization explains several quirks at once. Models can struggle to count letters in a word because they never see the letters separately; they see chunks. Arithmetic is harder than it looks because numbers split into pieces inconsistently. Spelling games, rhyming on demand, and reversing strings are all operations on a representation that hides character structure. None of this makes models stupid; it means their native units are statistical fragments, and tasks requiring character-level precision need tools or careful prompting.
+
+Each token has an ID, an integer indexing a vocabulary that might contain fifty thousand to several hundred thousand entries. The model's job, at every step, is to produce a probability distribution over that entire vocabulary for the next token. That framing is worth internalizing: generation is repeated classification over a huge label set, one token at a time, each new token appended to the input for the next round.
+
+```python
+# A toy view of generation: predict, sample, append, repeat
+tokens = tokenize("The capital of France is")
+for _ in range(20):
+    probabilities = model(tokens)        # distribution over vocabulary
+    next_token = sample(probabilities)   # choose one token
+    tokens.append(next_token)
+    if next_token == END_OF_TEXT:
+        break
+print(detokenize(tokens))
+```
+
+Real systems add caching, batching, and safety layers, but the loop above is the honest core. A model generating a thousand-word answer runs that loop well over a thousand times.
+
+## Embeddings: meaning as geometry
+
+The first thing the network does with a token ID is look up its embedding, a vector of numbers, perhaps several thousand dimensions long, learned during training. Embeddings encode relationships geometrically: tokens used in similar contexts end up with vectors pointing in similar directions. The famous demonstration is that vector arithmetic captures analogies, king minus man plus woman landing near queen, but the deeper point is that the model represents meaning as position in a high-dimensional space, where similarity, analogy, and category become distances and directions.
+
+Position must be added explicitly, because attention by itself does not know order. Modern models typically use rotary position embeddings, which rotate vectors by an amount depending on position, letting the model represent relative distance elegantly and extrapolate better to longer sequences. The input to the transformer stack is thus a sequence of vectors, each blending what the token is with where it sits.
+
+## Attention: letting tokens talk to each other
+
+The transformer architecture, introduced in the 2017 paper Attention Is All You Need, replaced recurrence with attention. In each layer, every position computes three vectors from its current representation: a query, describing what it is looking for; a key, describing what it offers; and a value, the information it will pass along. Attention scores come from matching queries against keys. A position that needs to resolve a pronoun can attend strongly to the noun it refers to; a verb can attend to its subject; a closing bracket can attend to its opening partner. The output at each position is a weighted blend of values from positions it attended to, with weights determined by those matches.
+
+Multi-head attention runs many such processes in parallel, each head free to specialize: one tracking syntax, another coreference, another copying names, another attending to the previous token. Stack dozens of layers, interleaved with feed-forward networks that process each position independently, and representations become progressively more abstract. Early layers handle local patterns; later layers encode semantics, plans, and style. The final layer projects back to vocabulary size, producing scores, called logits, converted by softmax into the next-token probabilities.
+
+| Component | Job in one line | Why it matters |
+| --- | --- | --- |
+| Tokenizer | Splits text into token IDs | Defines the units the model can see and produce |
+| Embeddings | Maps IDs to vectors | Meaning becomes geometry the network can compute with |
+| Attention | Mixes information across positions | Context, reference, and structure are resolved here |
+| Feed-forward layers | Transform each position | Much of the stored knowledge lives in these weights |
+| Output head | Scores every vocabulary token | Turns representations into next-token probabilities |
+| Context window | Limits how many tokens are visible | Bounds memory within a single conversation |
+
+The context window deserves emphasis because users experience it as memory. It is the maximum number of tokens the model can consider at once, counting your prompt, the conversation history, retrieved documents, and the answer being generated. Early models handled a few thousand tokens; current systems reach hundreds of thousands or more. But attention cost grows with sequence length, and models do not use all positions equally well, a phenomenon sometimes called lost in the middle, where information buried mid-context is recalled worse than information at the start or end. A bigger window is more room, not perfect memory. When a conversation exceeds the window, something must be dropped or summarized, and the model genuinely cannot see what fell out.
+
+<Callout title="The model has no memory between chats">
+A language model is a function from tokens to probabilities. It does not remember you, learn from your conversation, or keep notes, unless the surrounding product stores history and feeds it back as context. Apparent memory is the application replaying tokens into the window.
+</Callout>
+
+## Training: prediction at planetary scale
+
+Pre-training is conceptually simple and operationally staggering. Take a vast corpus of text, books, code, articles, forums, documentation, filtered and deduplicated with great care. Feed sequences to the model, ask it to predict each next token, measure the error, and adjust billions of parameters slightly to reduce that error, using gradient descent on clusters of specialized hardware for weeks or months. The model is never told what a capital city is, how Python works, or what a sonnet requires. To predict text well across every domain, it must internalize grammar, facts, reasoning patterns, genres, and the statistical texture of human writing. Prediction turns out to be a remarkably demanding teacher.
+
+Scale drives capability in ways researchers measured as scaling laws: loss falls predictably as parameters, data, and compute grow together. Along the way, abilities appear that nobody explicitly trained, from translation to arithmetic to writing working code in languages barely represented in the corpus. Emergence is debated as a description, but the practical fact stands: bigger, better-trained models do qualitatively more, which is why the field invests so heavily in data quality and compute.
+
+Pre-training alone yields a text completer, not an assistant. A base model given a question might continue with more questions, because that is what documents containing questions often do. So a second stage shapes behavior: instruction fine-tuning on examples of helpful responses, followed by preference training, historically reinforcement learning from human feedback and now several variants, where human or model judgments teach the system which of two answers is better. This alignment stage creates the helpful, cautious assistant persona, refusal behavior for dangerous requests, and formatting habits. It also means behavior is a product decision layered on capability, tunable and sometimes over-tuned, which is why models from different providers feel different even at similar strength.
+
+## Sampling: where randomness enters
+
+At generation time, the model outputs probabilities, and something must choose. Greedy decoding always picks the most probable token, which is deterministic but can loop and reads flat. Sampling draws from the distribution, with temperature controlling sharpness: low temperature concentrates probability on top choices, producing focused, repeatable text; high temperature flattens it, producing variety and eventually nonsense. Top-p sampling restricts choices to the smallest set of tokens covering a chosen probability mass. These knobs explain why the same prompt yields different answers, why factual tasks want low temperature, and why creative tasks benefit from more.
+
+Sampling also clarifies hallucination. The model does not retrieve statements from a database and check them; it generates text that is probable given context. When it knows, probable text is usually true text, because training data mostly was. When it does not know, or the prompt invites confabulation, probable text is plausible-sounding invention, delivered in the same fluent voice. Confidence is a style, not a signal. The mitigations follow from the mechanism: retrieval-augmented generation grounds answers in supplied documents, tools let the model compute or look things up instead of guessing, citations force traceability, and verification by humans or other systems catches what slips through. Treat model output as a brilliant draft from a fast, well-read, occasionally fabulating collaborator, and you will use it about right.
+
+```javascript
+// Temperature and sampling, conceptually
+const settings = {
+  factual:  { temperature: 0.2, topP: 0.9 },  // focused, repeatable
+  balanced:  { temperature: 0.7, topP: 0.95 },
+  creative:  { temperature: 1.1, topP: 0.98 }, // varied, riskier
+};
+// Same model, same prompt: the sampler shapes the personality
+// of the output as much as the weights do.
+```
+
+## Reasoning, tools, and what comes next
+
+Modern systems increasingly wrap the model in scaffolding. Chain-of-thought prompting, letting the model generate intermediate steps before answering, improves multi-step problems because each generated token is computation the model can condition on; thinking in tokens is literally more processing. Tool use lets the model emit structured calls, to search, calculate, run code, or query databases, with results fed back into context. Agents loop this process: plan, act, observe, revise. None of this changes the core machine, but composition changes what the machine can reliably do, much as subroutines changed what early computers could do.
+
+Limitations remain structural. Models have a knowledge cutoff, the date after which training data stops, unless retrieval supplies fresher facts. They can be manipulated by prompt injection, where instructions hidden in retrieved content compete with the developer's instructions, because everything arrives as tokens in one stream. They inherit biases and gaps from training data. Their reasoning can be brittle under rephrasing. And evaluating them is genuinely hard, because open-ended generation resists simple metrics, which is why benchmarks saturate and real-world testing matters more.
+
+<Callout title="A practical rule for builders" tone="orange">
+Put facts in the context, computation in tools, and judgment in evaluation. Ask the model to generate, retrieve, and transform, but verify anything consequential with a source that is not the model itself.
+</Callout>
+
+## The mental model to keep
+
+Tokens in, probabilities out, sampled one at a time, by a network whose attention layers let every position consult the rest, trained to predict text and then tuned to be helpful. That sentence, unpacked, explains the fluency, the creativity, the letter-counting failures, the invented citations, and the startling competence at code. Large language models are not databases, not search engines, and not minds in any simple sense. They are compression of a civilization's text into weights, made interactive. Used with that understanding, with retrieval for facts, tools for precision, and humans for judgment, they are among the most powerful instruments software has ever had. Used as oracles, they will eventually hand you a beautiful, confident, fabricated answer. The mechanism tells you which of those outcomes to expect, and that is exactly why the mechanism is worth learning.
+
+## Try it yourself
+
+Format model outputs, test patterns, encode payloads, and draft prompts with these free tools.
+
+<ToolBox tools={[{ name: 'JSON Formatter', href: 'https://meridianparagon.com/json-formatter', note: 'Validate structured outputs and function-call payloads' }, { name: 'Regex Tester', href: 'https://meridianparagon.com/regex-tester', note: 'Build patterns to parse and clean model text' }, { name: 'Base64 Encoder', href: 'https://meridianparagon.com/base64-encoder', note: 'Encode data for APIs and multimodal inputs' }, { name: 'Text Diff', href: 'https://meridianparagon.com/text-diff', note: 'Compare two model responses or prompt versions' }, { name: 'Markdown Editor', href: 'https://meridianparagon.com/markdown-editor', note: 'Draft prompts and documentation with live preview' }]} />
