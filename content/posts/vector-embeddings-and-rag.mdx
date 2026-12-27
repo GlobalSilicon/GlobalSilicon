@@ -1,0 +1,96 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Vector Embeddings and RAG: How AI Finds Meaning and Answers With Your Data
+
+Ask a large language model about your company's refund policy, last quarter's internal report, or the documentation for a library released after its training cutoff, and one of two things happens: it admits it does not know, or worse, it invents a fluent, confident answer. The model is not lying in any human sense. It is doing what it was trained to do — predicting plausible text — in a situation where plausibility and truth have come apart.
+
+Retrieval-augmented generation, universally shortened to RAG, is the engineering pattern that fixes this. Instead of relying only on what the model memorized during training, a RAG system first searches a trusted collection of documents for passages relevant to the question, then hands those passages to the model and asks it to answer using them. The model becomes a reader and synthesizer rather than an oracle. Done well, answers become grounded, current, citeable, and aware of private data the model never saw in training.
+
+The search at the heart of RAG is powered by vector embeddings: numerical representations that place pieces of text in a geometric space where closeness means similarity of meaning. This article explains what embeddings are, how they are produced and searched at scale, how a complete RAG pipeline fits together, and — most importantly for practitioners — where these systems fail and how to measure and improve them. Whether you are building a support chatbot, a documentation assistant, or semantic search over a million records, the ideas here are the working core of modern applied AI.
+
+<KeyTakeaways items={["An embedding maps text to a vector of numbers so that semantically similar texts land near each other, turning meaning into geometry.", "Similarity is usually measured with cosine similarity, and approximate nearest-neighbor indexes make searching millions of vectors fast enough for interactive use.", "RAG combines retrieval with generation: find relevant chunks, place them in the prompt as context, and instruct the model to answer from that evidence.", "Chunking strategy, embedding model choice, and metadata filtering influence answer quality as much as the language model itself.", "Hybrid search that combines vector retrieval with keyword search, plus a reranking step, consistently outperforms pure vector search in production.", "Evaluate retrieval and generation separately with labeled questions; most RAG failures are retrieval failures, not model failures."]} />
+
+## From keywords to meaning
+
+Traditional search matches words. If a document says "automobile" and you search for "car," a keyword engine may miss it unless someone added synonyms. If you search for "how do I reset my password," documents titled "account recovery" rank poorly despite being exactly what you need. Keyword search is precise about strings and blind to meaning.
+
+Embeddings invert that. An embedding model — a neural network trained on enormous text corpora with objectives that pull related passages together and push unrelated ones apart — converts any text into a fixed-length list of numbers, commonly 384, 768, 1024, or 1536 dimensions. Each dimension captures some latent feature the model found useful; no single dimension has a clean human label, but the geometry as a whole encodes semantics. "Car" and "automobile" land close together. "How do I reset my password" lands near "account recovery steps." A question and its answer, though they share few words, often land near each other too, because training data taught the model that they belong together.
+
+This is the same family of ideas behind word2vec's famous analogies — the vector for "king" minus "man" plus "woman" lands near "queen" — generalized from words to whole sentences, paragraphs, and documents by transformer models. Modern embedding models are typically encoder transformers or decoder models adapted for the purpose, and they are evaluated on benchmarks such as MTEB, which measure retrieval, classification, and clustering quality across many tasks.
+
+Two practical consequences follow. First, embeddings are model-specific: vectors from one model live in a different space from another model's, so you must embed documents and queries with the same model, and changing models means re-embedding your whole corpus. Second, embeddings compress. A 1024-number vector summarizing a paragraph necessarily discards detail, which is why retrieval returns candidate passages for a language model (or a human) to read, rather than treating the vector itself as the answer.
+
+## Measuring similarity and searching at scale
+
+Given two vectors, the standard similarity measure is cosine similarity: the cosine of the angle between them, computed as their dot product divided by the product of their lengths. It ranges from −1 (opposite) through 0 (unrelated) to 1 (identical direction). Cosine similarity ignores magnitude, which is usually what you want for text, since a long and short passage on the same topic should still match. Many systems normalize vectors to unit length, after which cosine similarity is just the dot product — a small optimization with large speed benefits.
+
+```python
+import numpy as np
+
+def cosine_similarity(a, b):
+    a, b = np.array(a), np.array(b)
+    return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
+
+# In production these come from an embedding model API or library
+query = embed("how do I reset my password?")
+docs = [embed("Account recovery: choose 'forgot password'..."),
+        embed("Our office is open Monday to Friday...")]
+scores = [cosine_similarity(query, d) for d in docs]
+# scores[0] will be far higher than scores[1], despite few shared words
+```
+
+Comparing a query against every stored vector — exact search — is fine for thousands of documents and hopeless for tens of millions at interactive latency. Vector databases therefore use approximate nearest-neighbor (ANN) indexes that trade a tiny amount of recall for enormous speed. The dominant algorithm is HNSW, which builds a navigable graph of vectors connected to their near neighbors; search walks the graph greedily toward the query, much like following progressively better signposts. Alternatives include IVF, which partitions the space into clusters and searches only the nearest few, and product quantization, which compresses vectors to fit more in memory. Systems such as pgvector, Qdrant, Weaviate, Milvus, Pinecone, and FAISS implement these ideas with different trade-offs among scale, filtering, and operational simplicity. For many applications, honestly, a Postgres table with pgvector is enough; reach for a dedicated vector database when volume, latency, or filtering demands it.
+
+## The RAG pipeline, end to end
+
+A RAG system has an offline indexing path and an online query path. Understanding both, and the decisions inside each, is most of the craft.
+
+Indexing begins with ingestion: collecting source documents — PDFs, web pages, tickets, wiki pages, database rows — and extracting clean text with structure preserved. Headings, tables, and lists carry meaning that naive extraction destroys, and retrieval quality downstream can never exceed extraction quality upstream. Next comes chunking: splitting documents into passages small enough to embed precisely and fit in a prompt, yet large enough to contain a complete idea. Typical chunks run from a few hundred to about a thousand tokens, often with modest overlap so ideas crossing a boundary survive in at least one chunk. Smarter strategies split on document structure — headings, paragraphs, code functions — rather than raw character counts, and some systems embed a summary or hypothetical questions for each chunk alongside the chunk itself.
+
+Each chunk is then embedded and stored with metadata: source document, title, section, date, author, access permissions, and a link back to the original. Metadata is not bookkeeping; it enables filtered retrieval ("only policies updated this year," "only documents this user may see") and citations in the final answer. Permission filtering deserves emphasis. A RAG system that retrieves documents the asking user is not authorized to read becomes a data-leak machine with a friendly interface, so access control must be enforced at retrieval time, not left to the model's discretion.
+
+The query path mirrors indexing. The user's question is embedded with the same model, the index returns the nearest chunks — typically the top 5 to 50 candidates — and those chunks are assembled into a prompt with instructions to answer from the provided context, cite sources, and say so when the context does not contain the answer. The language model generates a response grounded in that evidence. Because the knowledge lives in your index rather than in model weights, updating the system means updating documents, not retraining: change a policy page, re-embed it, and the next answer reflects the change. That operational property — fresh, private, correctable knowledge — is RAG's decisive advantage over fine-tuning for factual grounding.
+
+| Stage | Key decisions | Typical failure |
+| --- | --- | --- |
+| Extraction | Preserve headings, tables, structure | Garbled tables, lost context |
+| Chunking | Size, overlap, structure-aware splits | Ideas split across chunks |
+| Embedding | Model choice, dimensions, language | Mismatched query/document models |
+| Storage | ANN index, metadata, permissions | Unfiltered or unauthorized retrieval |
+| Retrieval | Top-k, hybrid search, reranking | Relevant chunk not in results |
+| Generation | Prompt, citations, abstention rules | Hallucination despite good context |
+
+## Why pure vector search is not enough
+
+Newcomers often assume embeddings make keyword search obsolete. Production experience says otherwise. Vector search excels at paraphrase and concept matching but can fumble exact strings: error codes, part numbers, rare names, and identifiers like "ERR-4021" may embed near other codes rather than matching exactly. Keyword search with BM25, the classic ranking function, nails exact terms and fails at paraphrase. Hybrid search runs both and fuses the rankings, commonly with reciprocal rank fusion, and consistently beats either alone on real workloads.
+
+A second upgrade is reranking. First-stage retrieval is optimized for recall — get the right chunk somewhere in the top 50 — using fast approximate methods. A reranker, usually a cross-encoder model that reads the query and each candidate together, then scores those candidates far more accurately and keeps the best 3 to 8 for the prompt. Cross-encoders are too slow to run over a whole corpus but perfect for reordering a shortlist, and adding one is often the single largest quality improvement available after basic hybrid search.
+
+Query handling offers further gains. Rewriting a vague conversational follow-up ("what about the second one?") into a standalone search query using chat history is essential in multi-turn settings. Expanding a query into several variants, or generating a hypothetical answer document and embedding that (the HyDE technique), can bridge the gap between how users ask and how documents are written. None of this is exotic; it is the accumulated craft that separates a demo from a system people trust.
+
+<Callout title="The 80/20 of RAG quality">
+Clean extraction, structure-aware chunking, a strong embedding model, hybrid search, and a reranker will take most systems further than switching to a larger language model. Fix retrieval first; the generator can only use what retrieval finds.
+</Callout>
+
+## Evaluating honestly
+
+RAG systems fail in two distinct places, and conflating them wastes months. Retrieval can miss: the chunk containing the answer never reaches the prompt, so no model could answer correctly. Generation can fail: the right chunk was present, but the model ignored it, misread it, or blended it with memorized falsehoods. Diagnose which one you have before changing anything.
+
+The reliable method is a labeled evaluation set: a few hundred real questions with known source documents and reference answers, gathered from support logs, documentation FAQs, and subject-matter experts. Measure retrieval with recall at k — how often the correct chunk appears in the top k — and mean reciprocal rank. Measure generation with faithfulness checks: does every claim in the answer trace to the retrieved context, and does the answer actually address the question? Automated judges using a strong language model can score these at scale, calibrated against human judgments on a sample. Then change one variable at a time — chunk size, embedding model, top-k, reranker — and keep what the numbers support. Teams that skip evaluation end up tuning by anecdote, shipping changes that fix the example they saw while breaking ten they did not.
+
+Also test the negative cases. Ask questions your corpus cannot answer and confirm the system abstains gracefully instead of improvising. Ask questions whose answers changed recently and confirm the new version wins. Probe with documents containing instructions — prompt injection through retrieved content is a real attack class, since a malicious or careless document can try to steer the model — and ensure your prompting and output handling treat retrieved text as data, not commands.
+
+## Embeddings beyond RAG
+
+The same vectors power much more than question answering. Semantic search over product catalogs, support tickets, and code bases uses identical machinery without the generation step. Clustering embeddings reveals themes in customer feedback or duplicates in a ticket queue. Recommendation systems embed users and items into a shared space. Anomaly detection flags records whose vectors sit far from everything else. Multimodal models embed images and text into one space, enabling search by description over photo libraries. Once an organization has a good embedding pipeline, new uses tend to appear faster than anyone planned, which is an argument for treating embeddings as shared infrastructure with versioned models and re-embedding procedures, not as a one-off feature.
+
+There are limits to respect. Embeddings capture topical similarity better than fine-grained logical relations; "the drug is safe for children" and "the drug is not safe for children" can embed uncomfortably close, because they share vocabulary and topic. Numbers, dates, and negations are weak spots, which is another reason the language model must read the actual retrieved text rather than trusting similarity scores. And embedding models inherit biases from their training data, so similarity itself is not neutral — worth remembering in hiring, lending, or other sensitive domains.
+
+## A pragmatic path to production
+
+Start smaller than you think. Pick one well-bounded corpus with clear ownership, extract it cleanly, chunk on structure, embed with a current well-benchmarked model, store vectors where your data already lives if scale permits, and ship hybrid search with a reranker and citations. Build the evaluation set before you need it, from real questions, and wire it into your deployment process so regressions are caught automatically. Enforce permissions in retrieval from day one; retrofitting access control is painful and risky. Log queries, retrieved chunks, and answers so failures are debuggable, with appropriate privacy care. Then iterate where the metrics point: usually extraction and chunking first, retrieval second, prompting third, and model upgrades last.
+
+Vector embeddings turned meaning into geometry, and RAG turned that geometry into answers grounded in your own data. Together they are the most practical pattern in applied AI today — not because they make models infallible, but because they make knowledge explicit, searchable, updatable, and auditable. Build the pipeline carefully, measure it honestly, and the system earns the trust that a bare language model, however fluent, cannot.
+
+<ToolBox tools={[{name:'PDF to Text', href:'https://meridianparagon.com/pdf-to-text', note:'Extract clean text from PDFs before chunking and embedding'}, {name:'Word Counter', href:'https://meridianparagon.com/word-counter', note:'Check chunk lengths while tuning your splitting strategy'}, {name:'JSON Formatter', href:'https://meridianparagon.com/json-formatter', note:'Inspect chunk metadata and embedding API responses'}, {name:'Markdown Editor', href:'https://meridianparagon.com/markdown-editor', note:'Prepare structured documents that chunk cleanly by heading'}, {name:'API Tester', href:'https://meridianparagon.com/api-tester', note:'Test embedding and chat completion endpoints directly'}]} />

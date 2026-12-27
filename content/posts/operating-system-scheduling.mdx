@@ -1,0 +1,115 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Operating System Scheduling: How Your CPU Decides What Runs Next
+
+Your laptop may have eight or sixteen CPU cores, yet at any moment it is juggling hundreds of processes and thousands of threads: the browser rendering a page, a video call encoding audio, the operating system indexing files, a compiler chewing through source code, and dozens of background services you never asked about. Each core can execute only one thread at a time. Something must decide, thousands of times per second, which thread gets the next slice of CPU time, which ones wait, and how to keep the whole system feeling responsive instead of freezing whenever one greedy program starts a long computation. That something is the operating system scheduler, and it is one of the most consequential pieces of software on your machine — invisible when it works well, infuriating when it does not.
+
+This article explains how scheduling works: thread states, the classic algorithms and why none is used in pure form, how Linux, Windows, and macOS balance fairness against responsiveness, and what it means for your concurrent code. Understanding the scheduler turns mysterious problems — a stuttering UI, exploding server latency, a starving batch job — into diagnosable engineering.
+
+<KeyTakeaways items={["The scheduler multiplexes a few CPU cores among many runnable threads, switching between them with context switches that cost microseconds and cache warmth.", "No single metric defines a good schedule: throughput, latency, fairness, and energy efficiency conflict, so real schedulers are compromises tuned for a workload.", "Classic algorithms — FCFS, round-robin, shortest job first, priority scheduling — each optimize one thing and fail at another; modern schedulers blend them.", "Linux CFS/EEVDF, Windows priority classes, and macOS QoS all try to give interactive work low latency while keeping CPU-bound work making fair progress.", "As a programmer, you influence scheduling through thread counts, priorities, affinity, and by not blocking threads that should be doing work."]} />
+
+## The problem: more threads than cores
+
+A thread is a stream of execution with its own stack and registers, sharing memory with its sibling threads in the same process. At any instant, a thread is in one of a few states. It is **running** if it is executing on a core right now. It is **ready** (or runnable) if it could execute immediately but is waiting for a core. It is **blocked** (or waiting/sleeping) if it cannot proceed until something happens — a disk read completes, a network packet arrives, a lock is released, a timer expires. Blocked threads are the scheduler's friend: they voluntarily leave the CPU, and while a program waits on I/O, other programs use the core. This overlap of computation and I/O is the original reason multiprogramming existed, and it is why a machine can feel busy and productive even though each individual program spends most of its life waiting.
+
+The scheduler's job concerns only the ready threads. When a running thread blocks, finishes, exhausts its time slice, or a higher-priority thread becomes ready, the kernel picks the next thread to run. That pick, plus the mechanics of switching, happens in kernel code on the critical path of everything, so it must be fast — typically a decision in hundreds of nanoseconds to a few microseconds.
+
+Switching itself is not free. A **context switch** saves the outgoing thread's registers and stack pointer, restores the incoming thread's, and often switches address spaces, which can invalidate translation lookaside buffer (TLB) entries. Worse, the incoming thread's data is probably not in the core's L1/L2 caches, so its first thousands of instructions run at memory speed while caches refill. A single switch might cost a few microseconds directly and much more indirectly. Switch too rarely and interactive threads wait, making the system feel sluggish. Switch too often and the machine spends its life switching instead of working. The time slice — the quantum a thread may run before being preempted — sits exactly on this trade-off, and typical values of 1 to 30 milliseconds reflect decades of tuning.
+
+<Callout title="Preemptive vs cooperative">
+Old systems (classic Mac OS, Windows 3.x) used cooperative scheduling: a thread kept the CPU until it voluntarily yielded, so one buggy program froze the whole machine. Modern systems are preemptive: a timer interrupt lets the kernel forcibly reclaim the CPU. Preemption is why one runaway process today slows your computer instead of locking it solid.
+</Callout>
+
+## What "good" means: the metrics that fight each other
+
+Scheduling theory names several goals, and the first lesson is that they conflict.
+
+- **Throughput**: total work completed per unit time. Favored by long time slices and few switches.
+- **Latency / response time**: how quickly a thread that becomes ready starts running, and how quickly an interactive request completes. Favored by short slices and prioritizing interactive work.
+- **Turnaround time**: from a job's arrival to its completion.
+- **Fairness**: every thread gets its proportional share; nobody starves.
+- **Predictability**: worst-case behavior is bounded, which matters enormously for real-time systems like audio processing or industrial control.
+- **Energy efficiency**: on laptops and phones, finishing work quickly and sleeping deeply can beat spreading work thinly — or the reverse, depending on the silicon.
+
+A batch cluster optimizes throughput; a phone, latency and battery; a trading system, worst-case latency, perhaps dedicating whole cores to single threads. There is no universally correct answer, only answers matched to workloads — hence priorities and classes, letting applications declare what kind of work they are.
+
+## The classic algorithms
+
+Textbooks teach a family of algorithms on a simplified model: jobs arrive, each needs a known burst of CPU time, one core. The model is unrealistic — real schedulers do not know future burst lengths — but the algorithms expose the trade-offs clearly.
+
+**First-come, first-served (FCFS)** runs jobs in arrival order to completion. It is simple and fair in one sense, but a single long job at the front makes everyone behind it wait: the convoy effect. Average waiting time is poor, and interactive work is hopeless.
+
+**Shortest job first (SJF)**, and its preemptive cousin shortest remaining time first, run the job needing the least CPU. This provably minimizes average waiting time — if you know burst lengths, which you do not. Real systems approximate it by predicting future bursts from past behavior, and by noticing that interactive threads, which block frequently on I/O, behave like short jobs. SJF's flaw is starvation: a steady stream of short jobs can postpone a long job forever.
+
+**Round-robin** gives each ready thread a fixed quantum in rotation. It is the fairness baseline and bounds response time: with N threads and quantum q, a thread waits at most (N − 1) × q. Its performance hinges entirely on q. Too large and it degenerates into FCFS; too small and context-switch overhead eats the machine.
+
+**Priority scheduling** runs the highest-priority ready thread first, preempting lower ones. It expresses importance directly but invites starvation of low-priority work and priority inversion, discussed below. The standard fixes are aging (gradually raising the priority of waiting threads) and combining priorities with round-robin within each level.
+
+**Multilevel feedback queues (MLFQ)** combine these ideas and are the intellectual ancestor of most real schedulers. Threads start in a high-priority queue with a short quantum. Use your whole quantum — evidence you are CPU-bound — and you are demoted to a lower queue with a longer quantum. Block for I/O before your quantum expires — evidence you are interactive — and you stay high. Periodic priority boosts prevent starvation. MLFQ's genius is that it learns each thread's character from its behavior, approximating SJF without knowing the future.
+
+Consider three jobs arriving together at time 0: A needs 24 ms, B needs 3 ms, C needs 3 ms.
+
+| Algorithm | Order of execution | Average waiting time |
+| --- | --- | --- |
+| FCFS (A, B, C) | A 0–24, B 24–27, C 27–30 | (0 + 24 + 27) / 3 = 17 ms |
+| SJF (B, C, A) | B 0–3, C 3–6, A 6–30 | (6 + 0 + 3) / 3 = 3 ms |
+| Round-robin, q = 4 | A, B, C rotate in 4 ms slices | B and C finish by ~11 ms; A at 30 ms |
+
+Same total work, wildly different experience. That gap — invisible in throughput, enormous in latency — is the whole scheduling problem in miniature.
+
+```text
+Round-robin, quantum = 4 ms, jobs A=24, B=3, C=3 arriving at t=0
+time:  0    4    7    10   14   18   22   26   30
+       | A  | B  | C  | A  | A  | A  | A  | A  |
+B finishes at 7, C at 10, A at 30. Everyone made progress early;
+nobody waited 24 ms just to start.
+```
+
+## How modern schedulers actually work
+
+**Linux** long used the Completely Fair Scheduler (CFS), built on an elegant idea: track each thread's virtual runtime — actual CPU time scaled by its priority weight — and always run the thread with the smallest virtual runtime, kept in a red-black tree. Over any window, threads receive CPU in proportion to their weights, approximating an ideal fluid machine where everyone runs simultaneously at fractional speed. CFS was fair but could let latency-sensitive threads wait behind their fair share. Its successor, EEVDF (Earliest Eligible Virtual Deadline First), adopted in Linux 6.6, adds per-thread deadlines derived from requested slice sizes, so a thread that wants short, frequent slices gets lower latency while long-term fairness is preserved. Linux also has real-time classes (SCHED_FIFO, SCHED_RR) that preempt normal work entirely, and a deadline class (SCHED_DEADLINE) where tasks declare period and budget and the kernel admits them only if the math works.
+
+**Windows** uses a priority-driven preemptive scheduler with 32 priority levels. Threads have a base priority from their process class (idle, below normal, normal, above normal, high, realtime) and relative thread priority; the kernel dynamically boosts threads that wake from I/O or GUI events, then decays the boost as they consume CPU. This is MLFQ thinking in different clothing: reward threads that just interacted with the user or a device.
+
+**macOS and iOS** expose Quality of Service (QoS) classes — user-interactive, user-initiated, utility, background — and the scheduler maps them to priorities and, on Apple silicon, to performance versus efficiency cores. A background photo sync runs on efficiency cores; the thread handling your tap runs on a performance core. Scheduling on heterogeneous hardware is now as much about *which* core as *when*.
+
+Modern machines also have many cores, often of different types, grouped into NUMA nodes where memory speed depends on distance. Schedulers balance load across cores, but migrating a thread destroys cache warmth, so they prefer cache affinity and steal work only when imbalance justifies it. SMT (hyper-threading) adds a wrinkle: sibling threads share one core's execution units, so packing two CPU-hungry threads onto siblings can be worse than spreading them out. The scheduler increasingly informs the power governor how much performance is needed, a co-design Linux calls schedutil.
+
+<Callout title="Priority inversion" tone="orange">
+If a low-priority thread holds a lock that a high-priority thread needs, and medium-priority threads keep preempting the low one, the high-priority thread effectively waits behind medium work. This bug famously plagued the Mars Pathfinder mission in 1997. The fix, priority inheritance, temporarily lends the waiter's priority to the lock holder — a reminder that scheduling and synchronization cannot be designed separately.
+</Callout>
+
+## Scheduling and your code
+
+You rarely write a scheduler, but your code lives under one, and several practical rules follow.
+
+**Do not create far more runnable threads than cores for CPU-bound work.** A hundred compute threads on eight cores does not add parallelism; it adds context switches, cache thrashing, and lock contention. Size thread pools near the core count for CPU work, larger only when threads mostly block on I/O — or better, use asynchronous I/O so a few threads manage many operations.
+
+**Blocking is a scheduling event.** A thread that blocks on a lock, a socket, or a disk hands its core away, and waking it later costs a switch back. Fine-grained locking with heavy contention can turn into a scheduling storm. This is why high-performance systems prefer lock-free structures, sharding, or passing work through queues to a fixed pool.
+
+**Latency under load is a queueing problem.** If a server's threads are all busy, new requests wait in line, and waiting time grows nonlinearly as utilization approaches 100 percent. Running a latency-sensitive service at 95 percent CPU guarantees ugly tail latency no scheduler can fix; headroom is a scheduling decision too.
+
+**Priorities are a scalpel, not a hammer.** Raising your process to real-time priority can starve the very kernel and I/O threads it depends on, and on a shared machine it is antisocial. Use modest nice values or QoS classes, and measure.
+
+**Observe before tuning.** On Linux, `top`/`htop` show runnable versus blocked threads, `perf sched` traces scheduling latency, and `/proc/pressure/cpu` quantifies time spent waiting for CPU. If threads are rarely ready-but-waiting, scheduling is not your bottleneck.
+
+```bash
+# Linux: how many threads are runnable vs blocked, and CPU pressure
+uptime            # load averages: runnable + uninterruptible threads
+cat /proc/pressure/cpu
+# some avg10=0.42 avg60=0.18 avg300=0.05 total=123456789
+# 'some' = share of time at least one thread stalled waiting for CPU
+
+# Run a batch job politely, and pin a latency-sensitive one to a core
+nice -n 10 ./nightly-report
+taskset -c 3 ./latency-critical-service
+```
+
+## Where scheduling goes next
+
+Three trends are reshaping the field. Heterogeneity: performance/efficiency cores and accelerators make placement rival timing. Energy: schedulers optimize joules per task, consolidating work so cores can sleep or spreading it to avoid turbo spikes. Programmability: Linux's sched_ext lets developers load custom policies as eBPF programs, so a game or database can implement its own policy without rebuilding the kernel. The sixty-year-old question — who runs next? — is becoming application-specific.
+
+The scheduler is an arbiter of scarcity, encoding whose work matters most in the next few milliseconds. FCFS says arrival order matters; SJF, short jobs; CFS, proportional fairness; QoS classes, the user's finger. When your machine feels responsive under load, a scheduler made thousands of good compromises per second for you. Writing code that cooperates with them is often the difference between software that is merely correct and software that feels fast.
+
+<ToolBox tools={[{name:'Cron Expression Explainer', href:'https://meridianparagon.com/cron-expression-explainer', note:'Decode job schedules into plain English'}, {name:'Cron Expression Generator', href:'https://meridianparagon.com/cron-expression-generator', note:'Build cron schedules for recurring tasks'}, {name:'Unix Timestamp Converter', href:'https://meridianparagon.com/unix-timestamp-converter', note:'Convert epoch timestamps from scheduler and system logs'}, {name:'Chmod Calculator', href:'https://meridianparagon.com/chmod-calculator', note:'Work out Unix file permission values'}, {name:'Binary Hex Text Converter', href:'https://meridianparagon.com/binary-hex-text-converter', note:'Convert values you meet in low-level systems work'}]} />

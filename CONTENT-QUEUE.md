@@ -15,11 +15,22 @@ Rules: English, CS/tech only, 1500+ words research-level, local generated cover 
 9. password-hashing-done-right (Cybersecurity)
 10. how-compilers-work (Computer Science)
 
+## Done (batch 2, 2026-12-28) — 10 posts
+11. how-browsers-render-a-page (Web Development)
+12. hash-tables-deep-dive (Computer Science)
+13. public-key-cryptography (Cybersecurity)
+14. vector-embeddings-and-rag (Artificial Intelligence)
+15. database-transactions-acid (Software Engineering)
+16. rest-vs-graphql-vs-grpc (Web Development)
+17. operating-system-scheduling (Computer Science)
+18. xss-csrf-defences (Cybersecurity)
+19. neural-network-training (Artificial Intelligence)
+20. docker-containers-explained (Software Engineering)
+
 ## Next batches (rotate 5 categories, demand-led)
-Batch 2: How Browsers Render a Page; Hash Tables Deep Dive; Public-Key Cryptography; Vector Embeddings & RAG; Database Transactions & ACID; REST vs GraphQL vs gRPC; Operating System Scheduling; XSS/CSRF Defences; Neural Network Training; Docker & Containers Explained.
 Batch 3: Regular Expressions Mastery; Binary Search & Beyond; JWTs Done Right; Prompt Engineering as Engineering; Message Queues; CSS Layout Systems; Memory Management & GC; OAuth 2.0 Flow; Recommendation Systems; Testing Pyramid in Practice.
 Batch 4: WebSockets & Real-Time; Graph Algorithms (BFS/DFS/Dijkstra); Zero-Trust Security; Fine-Tuning vs RAG; Event-Driven Architecture; HTTP/2 & HTTP/3; CPU Caches & False Sharing; SQL Joins Visualised; Computer Vision Basics; CI/CD Pipelines.
-Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 10/1000.
+Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 20/1000.
 
 ## Tool-link rotation log
 Batch 1 tools used per post are recorded in each MDX ToolBox. Rotate; do not repeat same five.

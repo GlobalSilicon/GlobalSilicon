@@ -1,0 +1,138 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# XSS and CSRF Defenses: Stopping the Two Classic Web Attacks
+
+Two of the oldest attacks on the web still succeed against modern applications every year, not because they are sophisticated, but because they exploit the web's foundational design. Cross-site scripting (XSS) tricks a victim's browser into running attacker-controlled JavaScript in a trusted site's origin. Cross-site request forgery (CSRF) tricks the browser into sending an authenticated request the victim never intended. One abuses the browser's trust in a site's content; the other abuses a site's trust in the browser's requests. Both survive because the browser is a confused deputy: it faithfully attaches cookies, executes scripts, and follows instructions, without knowing which instructions reflect the user's real intent.
+
+This article explains how each attack works, then builds the layered defenses that stop them: context-aware output encoding, safe DOM APIs, Content Security Policy, anti-CSRF tokens, SameSite cookies, and origin checks. The goal is understanding which defense addresses which root cause — common failures come from applying a defense to the wrong problem, such as validating input to stop XSS or relying on CORS to stop CSRF.
+
+<KeyTakeaways items={["XSS is an injection flaw: untrusted data reaches the browser as code instead of text. The primary defense is context-aware output encoding, ideally automatic in your framework.", "CSRF is an ambient-authority flaw: cookies ride along on cross-site requests. The primary defenses are anti-CSRF tokens and SameSite cookies.", "Content Security Policy and HttpOnly cookies limit XSS damage but do not replace correct encoding.", "CORS is not a CSRF defense; it controls reading responses, not sending requests.", "Defense in depth works because each layer covers a different failure: encoding, CSP, tokens, SameSite, and re-authentication for sensitive actions."]} />
+
+## The trust model both attacks abuse
+
+Browsers enforce the same-origin policy: a script from one origin (scheme, host, and port) cannot read another origin's DOM or responses. That policy is the web's main security boundary, and both attacks route around it rather than breaking it. XSS gets attacker code *inside* the trusted origin, so the same-origin policy now protects the attacker. CSRF does not need to read anything; it only needs the victim's browser to *send* a request, cookies attached, and the same-origin policy has never prevented sending.
+
+Keep that distinction in mind, because it predicts everything else. XSS is prevented by ensuring untrusted data is never interpreted as code. CSRF is prevented by ensuring state-changing requests carry proof of intent that a cross-site attacker cannot forge.
+
+## XSS: when data becomes code
+
+XSS comes in three main forms. **Stored XSS** persists the payload — in a comment, profile field, or support ticket — and executes in every victim's browser who views it. **Reflected XSS** bounces the payload off the server in an immediate response, typically via a crafted link containing the payload in a query parameter that the page echoes back. **DOM-based XSS** never touches the server: client-side JavaScript reads a source such as the URL fragment or `postMessage` data and writes it into a dangerous sink such as `innerHTML`.
+
+A minimal vulnerable pattern looks innocent:
+
+```javascript
+// Vulnerable: user input inserted as HTML
+const name = new URLSearchParams(location.search).get('name');
+document.getElementById('greeting').innerHTML = 'Hello, ' + name;
+```
+
+If `name` contains markup with an event handler, the browser parses it as HTML and the handler runs in the page's origin. Once attacker script runs in your origin, it can read page content, perform actions as the user, capture keystrokes in forms, and exfiltrate data — subject only to what the page itself could do. Marking session cookies `HttpOnly` prevents directly reading the cookie value, which is valuable, but the script does not need the cookie: it can simply issue authenticated requests from inside the page. That is why HttpOnly is a mitigation, not a fix.
+
+### Defense 1: context-aware output encoding
+
+The root-cause fix is to encode untrusted data for the exact context where it will appear, so the browser treats it as text. The encoding rules differ by context, and using the wrong one leaves holes:
+
+| Context | Example sink | Correct treatment |
+| --- | --- | --- |
+| HTML body | Inserting a username into a page | HTML-escape `&`, `<`, `>`, quotes |
+| HTML attribute | Value inside a quoted attribute | Attribute-escape, always quote attributes |
+| JavaScript | Data inside a script block | JSON-encode; never string-concatenate code |
+| URL | `href` built from user input | URL-encode; allowlist schemes (`https:`, `mailto:`) |
+| CSS | Style values from user input | CSS-escape or allowlist values |
+
+Modern frameworks — React, Vue, Angular, Django templates, Rails ERB — escape by default when you interpolate values as text. XSS in framework-based apps usually enters through the deliberate escape hatches: React's `dangerouslySetInnerHTML`, Vue's `v-html`, Angular's `bypassSecurityTrustHtml`, or manual DOM writes with `innerHTML`. Treat every use of those APIs as a security review trigger. If you genuinely must render user-supplied HTML, sanitize it with a well-maintained sanitizer such as DOMPurify, configured with a tight allowlist, and keep it updated — sanitizers are security-critical parsers, and bypasses are found over time.
+
+On the client, prefer safe sinks. Assigning to `textContent` can never create elements. Building nodes with `document.createElement` and setting properties keeps data as data. The Trusted Types API, supported in Chromium browsers, can enforce this at scale by making dangerous sinks reject plain strings unless they pass through an approved policy.
+
+```javascript
+// Safe: textContent treats the value as text, never markup
+const name = new URLSearchParams(location.search).get('name');
+document.getElementById('greeting').textContent = 'Hello, ' + name;
+```
+
+Input validation still matters — rejecting absurd lengths and unexpected characters reduces attack surface and catches bugs — but it is not the XSS defense. Legitimate data contains apostrophes, angle brackets in math discussions, and URLs; encoding at output handles all of it safely, while blocklist filtering on input inevitably misses an encoding trick.
+
+### Defense 2: Content Security Policy
+
+A Content Security Policy (CSP) header tells the browser which sources of script, style, and other resources are allowed. A strong policy that disallows inline scripts and restricts script sources to your own origin (or, better, to per-response nonces or hashes) can neutralize many XSS payloads even if an injection slips through, because the injected inline handler simply will not execute.
+
+```http
+Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-RANDOM_PER_RESPONSE'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'
+```
+
+Roll CSP out in report-only mode first (`Content-Security-Policy-Report-Only`) to discover legitimate inline scripts and third-party dependencies before enforcing. Be honest about its limits: CSP does not stop an attacker who can inject into an allowed script source, upload a script to your origin, or abuse a JSONP endpoint. It is a powerful second layer, not a substitute for encoding.
+
+<Callout title="The encoding rule of thumb">
+Encode on output, for the specific context, as close to the sink as possible. Data stored in your database should be the true value; the same name may later appear in HTML, in a JSON API, in an email, and in a PDF, each needing different treatment. Encoding on input corrupts data and still misses contexts.
+</Callout>
+
+## CSRF: when the browser acts without intent
+
+CSRF exploits ambient authority: the browser automatically attaches cookies to requests to a site, including requests initiated by other sites. If a state-changing action can be triggered by a simple request — a GET that deletes something, or a form POST with predictable fields — an attacker page can trigger it in a logged-in victim's browser:
+
+```html
+<!-- On the attacker's site; the victim's browser submits this
+     with the victim's cookies for the target site attached -->
+<form action="https://bank.example/transfer" method="POST" id="f">
+  <input type="hidden" name="to" value="attacker-account">
+  <input type="hidden" name="amount" value="500">
+</form>
+<script>document.getElementById('f').submit();</script>
+```
+
+The attacker cannot read the response — the same-origin policy sees to that — but for a transfer, a password change, or an admin action, reading the response is unnecessary. The request itself is the attack. Note also what CSRF is not: it does not require XSS, it does not steal cookies, and it is not stopped by CORS, because CORS governs whether JavaScript may read a cross-origin response, not whether a form may send a request. Simple requests are sent regardless; the response is merely opaque to the sender.
+
+### Defense 1: anti-CSRF tokens
+
+The classic, most reliable defense is a secret, unpredictable token bound to the user's session, required on every state-changing request. The server embeds the token in forms and checks it on submission; a cross-site attacker cannot read the token (same-origin policy), so forged forms fail validation.
+
+```html
+<form action="/transfer" method="POST">
+  <input type="hidden" name="csrf_token" value="9f2c...unpredictable...a41b">
+  <!-- other fields -->
+</form>
+```
+
+For APIs called by your own JavaScript, the token can travel in a custom header such as `X-CSRF-Token`. Requiring a custom header is itself a partial defense, because cross-site forms cannot set custom headers and cross-origin `fetch` with custom headers triggers a CORS preflight the attacker cannot pass. Frameworks such as Django, Rails, Laravel, and Spring Security provide token machinery; use it rather than inventing your own, and make sure it covers every state-changing route, including ones added later. The token must be unpredictable, tied to the session, and validated with a constant-time comparison where practical.
+
+### Defense 2: SameSite cookies
+
+The `SameSite` cookie attribute instructs the browser when to attach cookies to cross-site requests. `SameSite=Strict` withholds the cookie on all cross-site requests, including top-level navigation. `SameSite=Lax`, now the default in Chrome and other browsers, withholds cookies on cross-site POSTs but sends them on top-level GET navigations, preserving the experience of following a link into a logged-in site. `SameSite=None` (which requires `Secure`) restores the old always-send behavior for legitimate cross-site embedding.
+
+SameSite is a major practical improvement and stops the classic form-POST CSRF in modern browsers. It is not complete on its own. Lax still sends cookies on cross-site top-level GETs, so any state-changing GET endpoint remains forgeable — one more reason state changes belong in POST, PUT, PATCH, or DELETE, never GET. SameSite is also scoped to *site*, not *origin*: a compromised or hostile subdomain is same-site with your application, so tokens still matter in multi-subdomain estates. And older or non-conforming clients may ignore the attribute. Use SameSite as a strong layer alongside tokens, not instead of them, for sensitive applications.
+
+### Defense 3: origin checks and re-authentication
+
+Checking the `Origin` (or fallback `Referer`) header on state-changing requests is a cheap, effective supplement: browsers send `Origin` on POSTs, and a mismatch with your own origin means the request was initiated cross-site. Reject mismatches. This is particularly useful for APIs where token plumbing is awkward.
+
+For the most sensitive actions — changing the account email or password, adding a payout destination, disabling two-factor authentication — require fresh proof of intent: re-entering the password, confirming with a second factor, or approving in an authenticator app. Even a successful CSRF (or a hijacked session) then cannot complete the action that would lock the real user out. Short-lived confirmation tokens sent by email serve a similar purpose for email changes.
+
+<Callout title="Login CSRF and logout CSRF" tone="orange">
+CSRF also targets unauthenticated actions. Login CSRF logs the victim into the attacker's account, so the victim's subsequent activity is recorded under an account the attacker controls. Logout CSRF is mostly a nuisance but can chain into other attacks. Token-protect login forms too, and require POST plus a token for logout.
+</Callout>
+
+## How the two attacks interact
+
+XSS defeats CSRF defenses. If attacker script runs in your origin, it can read anti-CSRF tokens from the page and include them in forged requests; SameSite does not help because the requests are same-site. This hierarchy matters for prioritization: fixing XSS is foundational, and a site with stored XSS effectively has no CSRF protection either. Conversely, CSRF defenses do nothing against XSS. The two must be addressed independently, which is why security reviews test for both rather than treating "cross-site" as one category.
+
+There is also a modern variant worth knowing: because token-in-header APIs and SameSite cookies have raised the bar, attackers increasingly target the seams — state-changing GET endpoints added for convenience, APIs that accept both cookie and token authentication but only check CSRF on one path, GraphQL endpoints that accept mutations over GET or simple form-encoded POSTs, and WebSocket handshakes, which are not subject to CORS and need explicit origin validation. Audit the seams, not just the main flows.
+
+## A practical defense plan
+
+| Layer | Stops / limits | Implementation notes |
+| --- | --- | --- |
+| Framework auto-escaping | XSS root cause | Ban raw-HTML APIs without review; sanitize with DOMPurify when HTML is required |
+| Safe DOM sinks | DOM XSS | Prefer `textContent`; adopt Trusted Types where supported |
+| Content Security Policy | XSS impact | Nonce-based `script-src`; deploy report-only first |
+| HttpOnly, Secure cookies | Cookie theft via XSS | Always set on session cookies; does not stop in-page actions |
+| Anti-CSRF tokens | CSRF root cause | Per-session, unpredictable, checked on every state change |
+| SameSite=Lax or Strict | Most cross-site CSRF | Strict for admin/sensitive apps if UX allows |
+| Origin header checks | CSRF supplement | Reject mismatched `Origin` on state-changing requests |
+| Re-authentication | Sensitive-action abuse | Require password/2FA for credential and payout changes |
+
+Finally, test like an attacker, in a staging environment with test accounts. Store payloads in every field that renders anywhere, including admin views and email templates. Submit your own forms from a different origin and confirm they are rejected. Check that GET requests never change state. Review CSP reports. Automated scanners catch the obvious reflected cases; stored and DOM-based flaws, and CSRF on unusual endpoints, usually need human-guided testing with knowledge of the application.
+
+XSS and CSRF endure because they attack trust assumptions built into the web itself, not mere implementation bugs. The defenses endure for the mirror-image reason: encoding ensures data stays data, tokens ensure requests carry intent, and SameSite plus CSP shrink what a single mistake can cost. Build those layers deliberately, and the two classic attacks become what they should be — textbook history rather than next quarter's incident report.
+
+<ToolBox tools={[{name:'HTML Entity Encoder', href:'https://meridianparagon.com/html-entity-encoder', note:'See how HTML escaping transforms special characters'}, {name:'URL Encoder', href:'https://meridianparagon.com/url-encoder', note:'Encode values safely for use inside URLs'}, {name:'String Escape Unescape', href:'https://meridianparagon.com/string-escape-unescape', note:'Inspect escaped strings for different contexts'}, {name:'HMAC Generator', href:'https://meridianparagon.com/hmac-generator', note:'Generate keyed hashes like those behind signed tokens'}, {name:'API Tester', href:'https://meridianparagon.com/api-tester', note:'Send test requests and inspect headers and responses'}]} />

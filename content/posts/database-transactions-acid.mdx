@@ -1,0 +1,149 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Database Transactions and ACID: What Your Database Actually Guarantees
+
+Every serious application eventually performs an operation that must not half-happen. An order is placed and inventory is decremented. A payment is recorded and a balance is updated. A user is created along with their default workspace, settings, and permissions. If the server crashes halfway through any of these sequences, the data left behind is not merely incomplete — it is actively wrong, and wrong in ways that are hard to detect and harder to repair.
+
+Database transactions exist to make such multi-step operations behave as a single, indivisible unit. They are one of the oldest and most valuable abstractions in computer science, and also one of the most casually misunderstood. Developers invoke the acronym ACID — atomicity, consistency, isolation, durability — as if it were a single blanket promise, when in fact each letter is a separate guarantee, implemented by different mechanisms, with different failure modes, and in some databases, quietly weakened by default settings.
+
+This article explains what a transaction actually is, what each ACID property does and does not promise, how isolation levels trade correctness against concurrency, and where the guarantees end — because they do end, and the places where they end are exactly where production incidents live.
+
+<KeyTakeaways items={["A transaction groups multiple reads and writes into one unit that either commits entirely or rolls back entirely.", "Atomicity and durability are enforced by write-ahead logging; consistency is mostly your schema's job; isolation is the property with real trade-offs.", "The default isolation level in most databases permits anomalies like non-repeatable reads and phantom reads.", "Serializable isolation is the strongest guarantee, and modern databases can often provide it with less cost than folklore suggests.", "Transactions do not protect side effects outside the database — emails, API calls, and queues need patterns like the transactional outbox."]} />
+
+## What a transaction is
+
+A transaction is a sequence of database operations bounded by a beginning and an end. The end is either a commit, which makes all of its changes permanent and visible, or a rollback (abort), which discards them as if they never happened. If the process crashes or the connection drops before commit, the database rolls the transaction back automatically during recovery.
+
+```sql
+BEGIN;
+
+UPDATE inventory
+SET quantity = quantity - 1
+WHERE product_id = 42 AND quantity > 0;
+
+INSERT INTO orders (id, product_id, customer_id, status)
+VALUES (1001, 42, 7, 'confirmed');
+
+COMMIT;
+```
+
+Two things in this small example deserve attention. First, the guarded update — `quantity > 0` in the `WHERE` clause — is doing real work. Without it, two concurrent buyers could both read a quantity of 1, both decide the purchase is allowed, and both decrement, ending at negative one. Transactions alone do not prevent that class of bug; the isolation level and the shape of your statements do. Second, nothing here is visible to other transactions until `COMMIT` succeeds. That invisibility is the foundation everything else is built on.
+
+It is worth stating plainly what a transaction is not. It is not a lock on your application logic, not a guarantee that your business rules are correct, and not a distributed coordination mechanism spanning multiple systems. It is a contract between your code and one database about a group of operations on that database's data.
+
+## Atomicity: all or nothing
+
+Atomicity means a transaction's changes are indivisible: either every write takes effect, or none of them do. If the third statement in a five-statement transaction fails, the first two are undone. If power is lost mid-commit, recovery either completes the transaction or erases it — never a torn half-state.
+
+Databases achieve this primarily through a write-ahead log (WAL). Before modifying data pages on disk, the database appends a description of the intended change to a sequential log and flushes it to durable storage. Only then may the actual data files be updated, lazily and out of order. After a crash, the database replays the log to redo committed work and undoes anything that never committed. The log is the source of truth; the data files are a cache of it.
+
+Atomicity has sharp edges that surprise people. In PostgreSQL, an error inside a transaction puts the whole transaction into an aborted state; subsequent commands are rejected until you roll back, unless you used savepoints. In MySQL with InnoDB, some errors roll back only the offending statement, which can leave application code believing a transaction is intact when part of it silently vanished. And DDL statements — creating tables, adding columns — are transactional in PostgreSQL but cause implicit commits in MySQL and Oracle, a difference that has ruined many migrations.
+
+<Callout title="Savepoints: partial rollback">
+A savepoint marks a position inside a transaction you can roll back to without abandoning the whole transaction. They are useful for optional steps — try inserting a row, and if it conflicts, roll back to the savepoint and continue — but each savepoint costs bookkeeping, and code that sprinkles them everywhere usually signals that the transaction boundary is in the wrong place.
+</Callout>
+
+## Consistency: the letter the database cannot give you
+
+Consistency is the odd one out. In the ACID definition it means a transaction moves the database from one valid state to another valid state, where validity is defined by constraints: primary keys, foreign keys, uniqueness, check constraints, and types. The database enforces the constraints you declared. It cannot enforce the invariants you merely intended.
+
+If your rule is "an account balance may never go negative," the database will happily store negative balances forever unless you declare a check constraint or guard every update. If your rule is "every order total equals the sum of its line items," no mainstream database will maintain that for you across tables automatically. Consistency, in practice, is a shared responsibility: the database provides the enforcement machinery, and you must express your invariants in a form it can check.
+
+This is why schema design is transaction design. Every invariant you push into a constraint is an invariant that holds under concurrency, under buggy code paths, under manual fixes at 3 a.m., and under the second application someone writes against the same database two years later. Every invariant kept only in application code is one race condition away from being violated.
+
+## Isolation: the property with a dial
+
+Isolation describes how concurrent transactions affect each other's view of the data. Perfect isolation would make concurrent execution indistinguishable from running transactions one at a time, in some order. That property is called serializability, and it is expensive enough that databases offer a ladder of weaker levels, each permitting specific anomalies in exchange for more concurrency.
+
+| Isolation level | Dirty reads | Non-repeatable reads | Phantom reads | Lost updates / write skew |
+| --- | --- | --- | --- | --- |
+| Read Uncommitted | Possible | Possible | Possible | Possible |
+| Read Committed | Prevented | Possible | Possible | Possible without care |
+| Repeatable Read | Prevented | Prevented | Varies by database | Partly prevented |
+| Serializable | Prevented | Prevented | Prevented | Prevented |
+
+The anomalies are worth understanding concretely, because they are the bugs you will actually meet:
+
+- A **dirty read** sees another transaction's uncommitted changes, which may roll back — you acted on data that never officially existed.
+- A **non-repeatable read** occurs when you read the same row twice in one transaction and get different values because another transaction committed in between.
+- A **phantom read** occurs when you re-run a query with a condition and new rows appear that match it.
+- A **lost update** happens when two transactions read the same value, both compute a new value from it, and the second write overwrites the first, erasing its effect.
+- **Write skew** is subtler: two transactions each read a set of rows, each makes a decision that is valid on its own, and together they violate an invariant neither would break alone — the classic example is two doctors both checking that at least one doctor remains on call, and both signing off.
+
+Defaults matter enormously here. PostgreSQL and Oracle default to Read Committed. MySQL's InnoDB defaults to Repeatable Read. SQL Server defaults to Read Committed, with row-versioning variants available. A team that assumes "transactions make it safe" while running at Read Committed is exposed to lost updates and write skew in any read-modify-write pattern that is not carefully written.
+
+```sql
+-- Lost update waiting to happen at Read Committed:
+-- both transactions read balance = 100, both write back 90 or 80.
+SELECT balance FROM accounts WHERE id = 7;
+-- application computes new balance
+UPDATE accounts SET balance = 90 WHERE id = 7;
+
+-- Safer: make the database do the arithmetic atomically.
+UPDATE accounts SET balance = balance - 10
+WHERE id = 7 AND balance >= 10;
+```
+
+The second form is the single most valuable habit in transactional programming: express the change relative to the current stored value, guard it with the condition that must hold, and check how many rows were affected. It converts a race into a clean success-or-failure answer.
+
+Modern databases also deserve credit for making strong isolation cheaper than its reputation. PostgreSQL's Serializable Snapshot Isolation detects dangerous patterns of concurrent access and aborts one transaction rather than locking everything, so the cost is occasional retries rather than pervasive blocking. The catch is that your code must actually implement those retries — a serializable transaction that fails with a serialization error is the database keeping its promise, and treating that error as fatal turns a correctness feature into an outage.
+
+## Durability: committed means committed — mostly
+
+Durability promises that once a transaction commits, its effects survive crashes, power loss, and restarts. The mechanism is again the write-ahead log: commit does not return success until the log record describing the transaction has been flushed to stable storage.
+
+The qualifier "stable storage" carries the fine print. Durability depends on the storage stack telling the truth about flushes, which consumer drives, some virtualized environments, and misconfigured RAID controllers historically have not. It also depends on configuration: PostgreSQL's `synchronous_commit = off` and MySQL settings that relax log flushing trade durability for speed, deliberately. In replicated setups, a commit acknowledged by a primary that has not yet shipped the log to a replica can be lost if the primary dies — the transaction was durable on one machine, which is not the same as durable.
+
+None of this makes durability a fiction. It makes it a property with a scope: durable against process crashes almost always, against power loss if the hardware cooperates, against machine loss only with synchronous replication. Knowing which scope you are in is an operational requirement, not trivia.
+
+## How databases implement all this
+
+Two broad implementation families dominate. Lock-based systems, historically including SQL Server and DB2 in their classic modes, take shared locks for reads and exclusive locks for writes, and can block: a writer waits for readers, readers wait for writers. Deadlocks are possible when transactions acquire locks in different orders, and the database resolves them by aborting one participant.
+
+Multi-version concurrency control (MVCC), used by PostgreSQL, MySQL/InnoDB, and Oracle, keeps multiple versions of each row. Readers see a snapshot as of some point in time and never block writers; writers create new versions rather than overwriting in place. This gives excellent read concurrency and elegant snapshot isolation, at the cost of storing dead row versions until cleanup (vacuuming, purging) reclaims them, and of write conflicts surfacing as aborts or waits when two transactions update the same row.
+
+| Aspect | Lock-based | MVCC |
+| --- | --- | --- |
+| Readers vs writers | Can block each other | Readers do not block writers |
+| View of data | Current committed state, guarded by locks | Snapshot as of transaction or statement start |
+| Main cost | Blocking and deadlocks | Old versions accumulate; cleanup required |
+| Conflict symptom | Waits, then possibly deadlock abort | Serialization errors or update waits |
+| Examples | Classic SQL Server, DB2 | PostgreSQL, InnoDB, Oracle |
+
+Neither family is universally superior. MVCC's snapshot reads are a gift for reporting and long analytical queries. Locking's explicitness can make certain contention patterns easier to reason about. What matters is knowing which model your database uses, because it determines what your code will experience under load.
+
+## Where transactions end: the outside world
+
+The most consequential misunderstanding about transactions is expecting them to cover things outside the database. Consider code that inserts an order, commits, and then sends a confirmation email. If the process dies between commit and email, the order exists with no confirmation. Reverse the order and a customer may receive confirmation for an order that rolled back. No isolation level fixes this, because the email system is not a participant in your transaction.
+
+The standard solution is the transactional outbox pattern: within the same transaction that writes the business data, insert a row describing the event or message to be sent. A separate relay process reads committed outbox rows and publishes them, marking each as sent. Because the outbox row commits atomically with the data, you cannot lose the message or send one for a rolled-back change. Delivery becomes at-least-once, so consumers must be idempotent — processing the same message twice must be safe, typically by deduplicating on a message or event identifier.
+
+The same reasoning applies to cache invalidation, search indexing, and calls to payment providers. Anything outside the database needs its own reconciliation strategy. Two-phase commit can technically enlist multiple systems in one atomic decision, but it couples their availability — a coordinator failure can leave participants holding locks indefinitely — which is why modern architectures prefer outbox, sagas, and idempotency over distributed atomicity.
+
+<Callout title="Keep transactions short" tone="orange">
+A transaction holds locks or pins a snapshot for its entire lifetime. Doing network calls, waiting on user input, or running slow application logic inside a transaction stretches that lifetime, blocks others, delays cleanup of old row versions, and turns minor contention into pileups. Prepare everything first, then open the transaction, do the database work, and commit.
+</Callout>
+
+## Practical rules that prevent real incidents
+
+A small set of habits covers most transactional correctness in everyday systems:
+
+1. **Draw boundaries around invariants.** Everything that must change together belongs in one transaction; nothing else does.
+2. **Push invariants into constraints.** Unique indexes, foreign keys, and check constraints hold under every code path.
+3. **Write guarded, relative updates** and check affected-row counts instead of read-modify-write in application memory.
+4. **Know your isolation level** and which anomalies it permits; raise it, or add explicit locking (`SELECT ... FOR UPDATE`), where the anomalies would break an invariant.
+5. **Retry serialization failures and deadlocks** with a bounded number of attempts and a little jitter. These errors are the mechanism working, not failing.
+6. **Make operations idempotent** with client-supplied keys, so a retried request after a timeout does not double-apply.
+7. **Use the outbox pattern** for messages and side effects that must match committed data.
+8. **Watch transaction duration and idle-in-transaction sessions** in monitoring; they are leading indicators of contention and bloat.
+
+It is also worth testing concurrency deliberately. Two sessions in a SQL console, interleaving statements by hand, will teach you more about your database's actual behavior in an afternoon than a month of reading. Reproduce a lost update, then fix it with a guarded update. Provoke a deadlock, then fix the lock ordering. The guarantees stop being abstract very quickly.
+
+## The honest summary
+
+ACID is not a force field. Atomicity and durability are real, mechanical guarantees delivered by write-ahead logging, with durability scoped by hardware and replication choices. Consistency is a framework you must fill with constraints. Isolation is a dial, and the default position of that dial in most databases permits anomalies that will bite any read-modify-write logic written carelessly.
+
+Used with that understanding, transactions remain the most powerful correctness tool most applications have. They let you state that a group of changes belongs together and have the database enforce it through crashes and concurrency alike. The craft is in knowing exactly which promise you are relying on at each point in your code — and arranging your statements, constraints, and retries so the promise you need is the promise you actually bought.
+
+<ToolBox tools={[{name:'SQL Formatter', href:'https://meridianparagon.com/sql-formatter', note:'Format and inspect transaction queries before running them'}, {name:'UUID Generator', href:'https://meridianparagon.com/uuid-generator', note:'Generate idempotency keys and primary keys for testing'}, {name:'Unix Timestamp Converter', href:'https://meridianparagon.com/unix-timestamp-converter', note:'Decode commit and log timestamps while debugging'}, {name:'Fake Data Generator', href:'https://meridianparagon.com/fake-data-generator', note:'Create realistic test rows for concurrency experiments'}, {name:'JSON Formatter', href:'https://meridianparagon.com/json-formatter', note:'Inspect JSON payloads stored alongside transactional data'}]} />
