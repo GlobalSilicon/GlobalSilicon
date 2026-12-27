@@ -6,6 +6,9 @@ type Options = {
   description: string;
   path: string;
   image?: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  keywords?: string[];
   absoluteTitle?: boolean;
   type?: 'website' | 'article' | 'profile';
 };
@@ -13,15 +16,20 @@ type Options = {
 export const feeds = {
   'application/rss+xml': absoluteUrl('/rss.xml'),
   'application/feed+json': absoluteUrl('/feed.json'),
+  'application/atom+xml': absoluteUrl('/atom.xml'),
 };
 
-export function pageMetadata({ title, description, path, image = DEFAULT_IMAGE, absoluteTitle, type = 'website' }: Options): Metadata {
+export function pageMetadata({ title, description, path, image = DEFAULT_IMAGE, imageWidth = 1200, imageHeight = 630, keywords, absoluteTitle, type = 'website' }: Options): Metadata {
   const url = absoluteUrl(path);
-  const images = [{ url: image, width: 1200, height: 630, alt: title }];
+  const images = [{ url: image, width: imageWidth, height: imageHeight, alt: title, type: image.endsWith('.jpg') ? 'image/jpeg' : 'image/png' }];
   return {
     title: absoluteTitle ? { absolute: title } : title,
     description,
-    alternates: { canonical: url, types: feeds },
+    keywords,
+    creator: SITE_NAME,
+    publisher: SITE_NAME,
+    category: 'technology',
+    alternates: { canonical: url, languages: { en: url, 'x-default': url }, types: feeds },
     robots: { index: true, follow: true, googleBot: { index: true, follow: true, 'max-image-preview': 'large', 'max-snippet': -1, 'max-video-preview': -1 } },
     openGraph: { type, siteName: SITE_NAME, locale: 'en_US', title, description, url, images },
     twitter: { card: 'summary_large_image', title, description, images },

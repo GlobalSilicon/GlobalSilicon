@@ -5,13 +5,18 @@ export const dynamic = 'force-static';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
+    id: `${BASE_PATH}/`,
     name: SITE_NAME,
+    lang: 'en',
+    dir: 'ltr',
+    scope: `${BASE_PATH}/`,
+    categories: ['technology', 'education', 'news'],
     short_name: SITE_NAME,
     description: SITE_DESCRIPTION,
     start_url: `${BASE_PATH}/`,
     display: 'browser',
     background_color: '#f6f7f4',
     theme_color: '#c8f169',
-    icons: [192, 512].map((size) => ({ src: `${BASE_PATH}/icons/icon-${size}.png`, sizes: `${size}x${size}`, type: 'image/png' })),
+    icons: [192, 512].map((size) => ({ src: `${BASE_PATH}/icons/icon-${size}.png`, sizes: `${size}x${size}`, type: 'image/png', purpose: 'any' })),
   };
 }

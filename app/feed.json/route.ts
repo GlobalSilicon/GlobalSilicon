@@ -10,10 +10,12 @@ export function GET() {
     description: SITE_DESCRIPTION,
     home_page_url: absoluteUrl('/'),
     feed_url: absoluteUrl('/feed.json'),
-    language: 'en',
+    language: 'en-US',
+    icon: absoluteUrl('/icons/icon-512.png'),
+    favicon: absoluteUrl('/icons/icon-192.png'),
     items: [...posts].sort((a, b) => b.date.localeCompare(a.date)).map((post) => {
       const url = absoluteUrl(`/posts/${post.slug}/`);
-      return { id: url, url, title: post.title, summary: post.description, content_text: post.description, image: imageUrl(post.image), date_published: `${post.date}T12:00:00Z`, authors: [{ name: post.author }], tags: post.tags };
+      return { id: url, url, title: post.title, summary: post.description, content_text: post.description, image: imageUrl(post.image), date_modified: `${post.updated ?? post.date}T12:00:00Z`, date_published: `${post.date}T12:00:00Z`, authors: [{ name: post.author }], tags: post.tags };
     }),
   });
 }
