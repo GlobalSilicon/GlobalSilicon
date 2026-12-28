@@ -1,0 +1,103 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# API Security and the OWASP API Top 10: Defending the Modern Backend
+
+Modern software is, to a remarkable degree, APIs talking to APIs. A mobile app calls a backend, that backend calls payment, mapping, identity, and messaging services, and internal microservices call each other thousands of times per second. Each of those interfaces is a door into data and business logic, and unlike a human-facing website, an API door is designed to be opened programmatically, at scale, by strangers. Attackers love them because they expose the raw machinery of an application, often with weaker defenses than the web front end above the same data.
+
+The OWASP API Security Top 10 is the community-maintained catalogue of the failure modes that show up again and again in real API breaches. The 2023 edition reorganized the list around what incident reports actually showed: broken authorization in its several forms, unrestricted resource consumption, broken authentication, and unsafe consumption of third-party APIs, among others. This article walks through the list as an engineer rather than an auditor — what each weakness looks like in code, why conventional web defenses miss it, and what to build instead. The goal is a set of design habits — authorize every object, validate every input, limit every resource, assume every caller is hostile — that make most of the list impossible by construction.
+
+<KeyTakeaways items={["Most API breaches are authorization failures, not exotic exploits: the server trusted an ID, a role, or a field supplied by the client.", "Authentication proves who is calling; authorization must still be checked per object, per function, and per property on every request.", "Treat every input as hostile: validate against a strict schema, allowlist fields, cap sizes and rates, and never bind request bodies directly to database models.", "Inventory is a security control — shadow, deprecated, and forgotten API versions are where attackers find unpatched, unmonitored doors.", "Log and monitor API behavior as a first-class signal, because business-logic abuse rarely looks like a classic intrusion."]} />
+
+## Why APIs break differently from websites
+
+A traditional web application has a server that renders pages and a browser that displays them; the server decides what a user sees. An API inverts that relationship. The client — a phone app, a single-page application, a partner integration, or an attacker's script — decides what to request, and the server's job is to decide what to allow. Every assumption the front end makes about hiding a button, omitting a field, or only ever requesting your own records is unenforceable, because the attacker is not using your front end. They are reading its network traffic, extracting the endpoints, and calling them directly with modified parameters.
+
+Three properties make this especially dangerous. First, APIs expose object identifiers: user IDs, order numbers, document references, account numbers. If those identifiers are predictable and the server does not check ownership, changing one digit walks into someone else's data. Second, APIs return structured data, often far more of it than the interface displays, because developers serialize whole database rows for convenience. Fields the UI never shows — internal flags, other users' details, cost prices, reset tokens — travel in the response anyway. Third, APIs are built for automation, so abuse scales: credential stuffing, scraping, and enumeration attacks that would be tedious through a browser are trivial against an endpoint that answers thousands of requests per minute. Defending an API therefore means defending a programming interface against programmers, which is a different discipline from defending pages against browsers.
+
+## Broken object-level authorization: the perennial number one
+
+Broken Object Level Authorization, or BOLA, has topped the list in both editions, and for good reason: it is the most common and most damaging API flaw in the wild. The pattern is simple. An endpoint accepts an object identifier — GET /api/orders/4821 — authenticates the caller correctly, and then returns the order without checking that the order belongs to the caller. The attacker, logged in as an ordinary user, increments the ID and reads everyone else's orders.
+The fix is equally simple to state and surprisingly hard to apply consistently: every time a handler loads an object by an identifier supplied by the client, it must verify that the authenticated principal is entitled to that specific object. The robust way to do this is to scope the query itself by ownership, so the check cannot be forgotten in a separate step:
+
+```python
+# Vulnerable: any authenticated user can read any order
+order = db.orders.get(id=request.path_params["order_id"])
+
+# Safe: the ownership check is part of the query.
+# A foreign order simply does not exist from this caller's view.
+order = db.orders.get(id=request.path_params["order_id"],
+                      owner_id=current_user.id)
+if order is None:
+    return error(404, "order not found")
+```
+
+Returning 404 rather than 403 for objects the caller does not own is deliberate: it avoids confirming that the object exists, which would help an attacker enumerate valid IDs. Using unguessable identifiers such as UUIDs raises the cost of enumeration, and it is worth doing, but it is defense in depth, not a substitute for the ownership check — IDs leak through logs, referrer headers, shared links, and other endpoints. Authorization must also cover indirect references: if an order contains a customer ID, fetching the order must not become a springboard to fetching the customer. Finally, test for BOLA explicitly. A test suite that logs in as user A, creates resources, and then attempts every read, update, and delete as user B will catch the regression that code review missed.
+## Broken authentication and broken function-level authorization
+
+Broken authentication covers the ways identity itself is subverted: weak password policies with no breached-password screening, credential-stuffing attacks against login endpoints with no rate limiting or bot defense, tokens that never expire, API keys embedded in mobile apps where anyone can extract them, and password-recovery flows that leak whether an account exists or accept unlimited guesses at a short code. Defenses are well understood — Argon2 or bcrypt hashing, multi-factor authentication, short-lived tokens with rotating refresh tokens, throttling on every credential endpoint — but they must cover the API surface specifically, including password-reset and recovery endpoints that often bypass login protections.
+
+Broken Function Level Authorization is BOLA's sibling at the level of operations rather than objects. The API has administrative functions — creating users, changing roles, exporting data, issuing refunds — and the only thing protecting them is that the regular interface never links to them. An attacker who guesses or discovers the endpoint, often from JavaScript bundles, mobile app traffic, or documentation left public, calls it with an ordinary user token and the server complies, because it checked that someone was logged in but not that they were an administrator. The defense is a deny-by-default authorization model: every endpoint declares the role or scope it requires, the framework enforces it before the handler runs, and administrative APIs live on separate routes — ideally separate hosts with network restrictions — so that a routing mistake cannot expose them to the public internet.
+
+A practical way to make these checks concrete while you build is to probe your own endpoints the way an attacker would: [send requests with swapped IDs and ordinary user tokens](https://meridianparagon.com/api-tester) to see what the server actually allows, and [inspect what your tokens claim about roles and expiry](https://meridianparagon.com/jwt-decoder) before trusting them. Both habits belong in the wider [developer tooling](https://meridianparagon.com/category/dev-tools) workflow on MeridianParagon, alongside the rest of your build and test routine.
+
+## Broken object property-level authorization and mass assignment
+
+The 2023 list merged two related flaws into Broken Object Property Level Authorization: excessive data exposure in responses, and mass assignment in requests. Excessive data exposure happens when an endpoint returns a full object and relies on the client to display only the appropriate fields. A user-profile endpoint that returns the entire database row may include password hashes, internal risk scores, other tenants' identifiers, or flags like is_admin that were never meant to leave the server. The fix is to define explicit response schemas — serializers or DTOs that name exactly the fields each endpoint returns, per caller role where necessary — and to treat adding a field to a response as a deliberate, reviewed decision.
+
+Mass assignment is the mirror image. Frameworks that bind request JSON directly onto model objects let an attacker set fields the form never offered. A profile update that accepts a name and email may also accept is_admin, account_balance, or owner_id if the binding is indiscriminate, and attackers routinely try exactly those fields. The defense is an allowlist: parse the request against a schema that names the permitted properties, their types, and their constraints, and reject or ignore everything else. In code, the difference looks like this:
+
+```javascript
+// Vulnerable: the client controls every column
+await db.users.update(req.user.id, req.body);
+
+// Safe: only named, validated properties can change
+const allowed = pick(req.body, ["displayName", "email", "locale"]);
+validateProfileUpdate(allowed); // types, lengths, formats
+await db.users.update(req.user.id, allowed);
+```
+
+<Callout title="Schemas are security boundaries">
+An OpenAPI or JSON Schema definition is often treated as documentation. Treat it as an enforcement point instead: validate requests and responses against the schema at runtime, reject unknown fields, and generate server-side types from it. When the schema and the code cannot drift apart, whole categories of property-level flaws disappear.
+</Callout>
+
+## Unrestricted resource consumption and business-flow abuse
+
+APIs that place no limits on what a caller can consume invite denial of service and wallet-draining attacks. The classic forms are missing rate limits, unbounded pagination that lets a client request a million records at once, huge file uploads, expensive search or report endpoints with no quota, and operations that trigger costly downstream work — sending SMS messages, calling paid third-party APIs, running machine-learning inference — on every unauthenticated request. Attackers exploit these both to knock services over and, increasingly, to run up bills or use the service as a free resource. Defenses are mechanical: rate limits per user, IP, and endpoint; server-side page-size maxima; body-size caps; downstream timeouts; and quotas on operations that cost real money.
+
+The 2023 list added a close relative: Unrestricted Access to Sensitive Business Flows. Some flows are valuable enough that automated abuse is itself the attack — buying every ticket the moment they go on sale, claiming signup bonuses with thousands of fake accounts, scalping limited inventory, or enumerating discount codes. These endpoints may be perfectly authenticated; nothing distinguishes a human from a script. Defenses are product-level: device fingerprinting, behavioral analysis, CAPTCHAs, velocity checks, and designing flows so automation gains little — randomizing allocation instead of rewarding raw speed, for example.
+
+| OWASP API risk (2023) | Typical failure | Core defense |
+| --- | --- | --- |
+| Broken Object Level Authorization | Changing an ID reads another user's data | Scope every query by ownership; test as a second user |
+| Broken Authentication | Credential stuffing, non-expiring tokens | MFA, throttling, short-lived rotating tokens |
+| Broken Object Property Level Authorization | Extra fields returned or accepted | Explicit request/response schemas, allowlists |
+| Unrestricted Resource Consumption | No rate, size, or pagination limits | Quotas, caps, timeouts, cost-aware limits |
+| Broken Function Level Authorization | Admin endpoints callable by normal users | Deny-by-default role checks per endpoint |
+| Unrestricted Access to Sensitive Business Flows | Bots scalping, bonus farming | Velocity checks, bot defense, flow redesign |
+| Server-Side Request Forgery | API fetches attacker-chosen URLs | Allowlist destinations, block private ranges |
+| Security Misconfiguration | Verbose errors, permissive CORS, debug on | Hardened defaults, reviewed configuration |
+| Improper Inventory Management | Shadow and deprecated versions exposed | API inventory, versioning and sunset policy |
+| Unsafe Consumption of APIs | Trusting third-party API data blindly | Validate and sanitize upstream responses |
+
+## SSRF, misconfiguration, inventory, and unsafe consumption
+
+Server-Side Request Forgery appears when an API fetches a URL supplied by the client — importing a profile picture from a link, calling a webhook, previewing a document — without restricting where that request may go. The server, sitting inside the network, can be tricked into requesting cloud metadata endpoints, internal admin panels, and other services that trust traffic from inside. Defenses combine allowlisting permitted hosts and schemes, resolving and checking the destination address against private and link-local ranges (and re-checking after redirects, to defeat DNS rebinding), disabling redirects where they are not needed, and running egress through a proxy that enforces policy centrally.
+
+Security misconfiguration is the unglamorous remainder: CORS policies that reflect any origin with credentials allowed, verbose error messages and stack traces returned to clients, default credentials on management interfaces, TLS misconfigured or optional, unnecessary HTTP methods enabled, and security headers absent. The remedy is hardened, reviewed, version-controlled configuration, with the same change discipline as code.
+
+Improper inventory management addresses the APIs you forgot: the v1 endpoints still running after v2 shipped, the staging environment exposed to the internet with production data, the partner integration nobody owns, the mobile app's old backend that never got the authorization fix. Attackers enumerate these deliberately, because deprecated versions often lack current protections. A live inventory generated from gateways and traffic, plus a deprecation policy that actually turns old versions off, has outsized security returns.
+
+Finally, unsafe consumption of APIs flips the perspective: your service is the client, and the third-party API it calls returns data that your code trusts. Validate upstream responses with the same suspicion as user input: enforce schemas, size limits, and timeouts, and never let third-party data flow into queries, templates, or file paths unsanitized.
+
+<Callout title="Authorization is not a middleware you add later" tone="orange">
+Teams often build the API first and plan to add authorization checks once the product works. That order guarantees the checks are scattered, inconsistent, and missing exactly where the data is most sensitive. Design the authorization model — who may touch which objects, functions, and properties — alongside the data model, enforce it in one layer, and write the second-user tests before the endpoints multiply.
+</Callout>
+
+## Building the defense as a system
+
+No single control covers the list; the pattern that works is layered and mostly boring. Put an API gateway or equivalent edge layer in front of services to enforce TLS, rate limits, request size caps, and authentication consistently. Validate every request against a schema and every response against an explicit serializer. Authorize at three levels — function, object, property — with deny-by-default rules declared next to each endpoint. Issue short-lived, narrowly scoped tokens, and keep secrets in a manager with rotation rather than in code or mobile binaries. Log authentication events, authorization failures, and unusual consumption patterns, and alert on them: a user suddenly reading ten thousand sequential IDs is an incident in progress, and it will not trip a traditional intrusion detector because every request is individually well-formed. Test continuously with the second-user pattern, fuzz inputs against the schema, and include API endpoints in penetration testing scope with the same seriousness as the web application.
+
+The deeper point of the OWASP list is cultural. APIs fail when teams think of the client as theirs — their app, their front end, their partner — and design trust accordingly. The client is not yours. It is a suggestion about how the interface might be used, and the server must enforce every rule that matters as if the suggestion will be ignored, because eventually, by someone, it will be. Build that assumption into schemas, queries, quotas, and tests, and the modern backend stops being the soft underbelly of the product and becomes what it should be: the most carefully defended part of the system.
+
+<ToolBox tools={[{name:'API Tester', href:'https://meridianparagon.com/api-tester', note:'Probe your own endpoints with swapped IDs and ordinary tokens to find authorization gaps'}, {name:'JWT Decoder', href:'https://meridianparagon.com/jwt-decoder', note:'Inspect token claims, roles, and expiry before trusting them'}, {name:'JSON Schema Generator', href:'https://meridianparagon.com/json-schema-generator', note:'Draft strict request and response schemas to validate against'}, {name:'HTTP Status Code Reference', href:'https://meridianparagon.com/http-status-code-reference', note:'Choose precise status codes that do not leak object existence'}, {name:'HMAC Generator', href:'https://meridianparagon.com/hmac-generator', note:'Sign webhooks and verify signatures on incoming callbacks'}]} />

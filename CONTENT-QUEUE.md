@@ -51,9 +51,21 @@ Rules: English, CS/tech only, 1500+ words research-level, local generated cover 
 39. computer-vision-basics (Artificial Intelligence)
 40. cicd-pipelines-explained (Software Engineering)
 
+## Done (batch 5, 2026-12-28) — 10 posts
+41. typescript-deep-dive (Web Development)
+42. dynamic-programming-patterns (Computer Science)
+43. api-security-owasp (Cybersecurity)
+44. diffusion-models-explained (Artificial Intelligence)
+45. microservices-vs-monolith (Software Engineering)
+46. core-web-vitals-performance (Web Development)
+47. concurrency-race-conditions (Computer Science)
+48. nosql-vs-sql-databases (Software Engineering)
+49. speech-recognition-explained (Artificial Intelligence)
+50. kubernetes-basics-explained (Software Engineering)
+
 ## Next batches (rotate 5 categories, demand-led)
-Batch 5: TypeScript Deep Dive; Dynamic Programming Patterns; API Security (OWASP); Diffusion Models; Microservices vs Monolith; Web Performance Core Web Vitals; Concurrency & Race Conditions; NoSQL vs SQL; Speech Recognition; Kubernetes Basics.
-Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 40/1000.
+Batch 6: React Server Components; Sorting Algorithms Deep Dive; Phishing & Social Engineering; Transformer Architecture; System Design Basics; Progressive Web Apps; Blockchain & Consensus; Data Structures: Trees & Heaps; Reinforcement Learning; Observability & Logging.
+Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 50/1000.
 
 ## Tool-link rotation log
 Batch 1 tools used per post are recorded in each MDX ToolBox. Rotate; do not repeat same five.

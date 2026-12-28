@@ -1,0 +1,136 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Kubernetes Basics Explained: Pods, Services, and Self-Healing Systems
+
+Kubernetes has a reputation for complexity, and some of it is earned: the vocabulary alone — Pods, Deployments, Services, Ingresses, ConfigMaps, namespaces — can feel like a second programming language. But underneath the terminology sits one simple, powerful idea. You declare the state you want: three copies of this application, reachable at this address, with this much memory each. Kubernetes then works continuously to make reality match that declaration, restarting what crashes, rescheduling what loses its machine, and rerouting traffic around what is not ready. It is less a tool you operate than a control system you program with desired state.
+
+That idea, inherited from Google's internal Borg system and open-sourced in 2014, is why Kubernetes became the default way to run containerized workloads. This article builds the mental model from the ground up: what a cluster is made of, why the Pod is the unit of scheduling, how Deployments manage replicas, how Services give stable networking to unstable Pods, how configuration and storage are handled, and how probes, resource limits, and reconciliation loops produce the self-healing behavior the platform is famous for. It ends with the honest question every team should ask: when is this machinery worth it, and when is it not?
+
+<KeyTakeaways items={["Kubernetes is a desired-state system: you declare what should run, and controllers continuously reconcile reality toward that declaration.", "The Pod — one or more containers sharing a network namespace — is the smallest schedulable unit; you almost never create Pods directly.", "Deployments manage ReplicaSets to keep the right number of Pods running and to roll out new versions gradually with rollback.", "Services provide stable virtual addresses and DNS names in front of changing Pod IPs, and Ingress or Gateway resources route external traffic in.", "Self-healing comes from probes, resource requests and limits, and controllers acting on observed state — but it only works if your application cooperates."]} />
+
+## Why an orchestrator at all
+
+Running one container on one server is easy. Running fifty services across twenty servers, through deployments, crashes, traffic spikes, and hardware failures, is an operations problem that grows faster than the team. An orchestrator answers the questions that otherwise land on a human at 3 a.m.: Which machine has room for this workload? What happens when that machine dies? How do new versions roll out without downtime? How does service A find service B when B's instances keep moving? Kubernetes answers all of these with the same mechanism — declarative configuration plus reconciliation loops — which is why learning it pays off beyond any single command.
+
+The declarative part matters. Instead of scripting steps ("start a container here, then update the load balancer"), you submit objects describing intent to the Kubernetes API, and the system figures out the steps. If a step fails, the loop retries. If reality drifts — a Pod is deleted, a node disappears — the loop notices and corrects. This is the same feedback principle as a thermostat, applied to infrastructure, and it is the single most important idea in the platform. Almost every Kubernetes behavior that seems magical, and several that seem infuriating, follow from controllers relentlessly pursuing declared state.
+
+## Anatomy of a cluster
+
+A cluster consists of a control plane and worker nodes. The control plane holds the brain: the API server, which is the only component everything else talks to; etcd, the distributed key-value store holding all cluster state; the scheduler, which assigns newly created Pods to nodes based on resource requests, affinity rules, and constraints; and the controller manager, which runs the reconciliation loops for Deployments, nodes, endpoints, and dozens of other resources. In managed services such as GKE, EKS, and AKS, the provider runs this control plane for you, which removes the hardest operational burden.
+
+Each worker node runs a kubelet, the agent that receives Pod assignments from the API server and ensures the containers actually run, reporting status back. A container runtime — usually containerd — does the low-level work of pulling images and starting containers. A networking component, often implemented through the Container Network Interface, gives every Pod its own IP address and routes traffic between Pods across nodes. The rule that every Pod can reach every other Pod by IP, without NAT, sounds simple and is what makes the networking model comprehensible.
+
+## Pods: the unit of scheduling
+
+A Pod is one or more containers that are scheduled together on the same node and share a network namespace — one IP address, one set of ports, localhost communication between them — and optionally shared volumes. Most Pods contain a single application container. Multi-container Pods exist for tightly coupled helpers: a sidecar that ships logs, a proxy that handles TLS, an init container that waits for a database migration before the main container starts. Containers in a Pod live and die together and are never rescheduled separately; if the node fails, the whole Pod is recreated elsewhere, with a new IP.
+
+That ephemerality is deliberate and shapes everything above it. Pods are cattle, not pets: they are expected to be replaced, so nothing precious may live only inside one. You rarely create Pods directly, because a bare Pod that dies stays dead. Instead, controllers create and supervise Pods on your behalf, which is where Deployments come in.
+
+## Deployments and ReplicaSets: keeping the count right
+
+A Deployment declares a Pod template — image, ports, resources, probes — and a replica count. It creates a ReplicaSet, whose controller watches the cluster and maintains exactly that many matching Pods, replacing any that fail or are evicted. When you change the template, say by updating the image tag, the Deployment creates a new ReplicaSet and gradually shifts replicas from old to new, honoring a rolling-update strategy that bounds how many Pods may be unavailable and how many extra may surge. If the new version misbehaves, rolling back is one command, because the old ReplicaSet and its template are still recorded.
+
+Other workload controllers cover other shapes. StatefulSets give Pods stable names, stable storage, and ordered startup for databases and clustered systems. DaemonSets run one Pod on every node, ideal for log collectors and monitoring agents. Jobs run tasks to completion, and CronJobs schedule Jobs on a timetable. Choosing the right controller is most of application design on Kubernetes; the rest is configuration.
+
+| Controller | Guarantee | Typical workload |
+| --- | --- | --- |
+| Deployment | N interchangeable replicas, rolling updates | Web services, APIs, workers |
+| StatefulSet | Stable identity and storage per replica | Databases, queues, clustered stores |
+| DaemonSet | One Pod per node | Logging, metrics, network agents |
+| Job | Run to completion, retry on failure | Migrations, batch processing |
+| CronJob | Jobs on a schedule | Backups, reports, cleanup |
+
+## Services: stable addresses for unstable Pods
+
+Pod IPs change whenever Pods are replaced, so clients need a stable target. A Service selects Pods by label and presents a virtual IP and a DNS name — `api.production.svc.cluster.local`, or simply `api` within a namespace — that load-balances across the currently ready Pods behind it. As Pods come and go, the endpoints behind the Service update automatically; clients neither know nor care. A ClusterIP Service is reachable only inside the cluster and is the default for service-to-service traffic. A NodePort exposes a port on every node. A LoadBalancer Service asks the cloud provider for a real external load balancer. For HTTP routing — hostnames, paths, TLS termination — an Ingress or the newer Gateway API sits in front of Services and is implemented by a controller such as NGINX or a cloud load balancer.
+
+Networking details reward attention early. Pod and Service address ranges are carved from CIDR blocks you choose at cluster creation, and overlapping ranges with your corporate network cause painful, hard-to-reverse problems. It is worth taking ten minutes to [work through pod and service CIDR ranges with a subnet calculator](https://meridianparagon.com/subnet-calculator) before provisioning, and to [convert a manifest from YAML to JSON](https://meridianparagon.com/yaml-to-json) when indentation errors make the API server reject objects you swore were valid. Both sit in the free [developer tools](https://meridianparagon.com/category/dev-tools) collection on MeridianParagon.
+
+Here is the canonical pair — a Deployment and the Service in front of it:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: api }
+  template:
+    metadata:
+      labels: { app: api }
+    spec:
+      containers:
+        - name: api
+          image: registry.example.com/api:1.4.2
+          ports: [{ containerPort: 8080 }]
+          resources:
+            requests: { cpu: "250m", memory: "256Mi" }
+            limits:   { cpu: "1",    memory: "512Mi" }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: { app: api }
+  ports:
+    - port: 80
+      targetPort: 8080
+```
+
+Labels and selectors are the glue: the Deployment manages Pods matching its selector, the Service routes to Pods matching its selector, and a typo in either produces the classic beginner bug — everything running, no traffic flowing.
+
+<Callout title="Requests schedule, limits police">
+The scheduler places Pods based on resource requests, not actual usage, so inflated requests strand capacity and tiny requests invite noisy-neighbor chaos. Limits cap usage: exceeding a CPU limit throttles the container, exceeding a memory limit gets it OOM-killed. Set requests from measured usage, set memory limits thoughtfully, and revisit both as traffic grows.
+</Callout>
+
+## Configuration, secrets, and storage
+
+Images should be environment-agnostic, so configuration is injected at runtime. ConfigMaps hold plain settings — feature flags, config files, environment variables — while Secrets hold sensitive values, delivered as environment variables or mounted files. Secrets are only base64-encoded in the API by default, not encrypted, so production clusters enable encryption at rest and restrict access with RBAC; many teams sync them from an external vault instead. Changing a ConfigMap does not automatically restart Pods that consumed it as environment variables, a subtlety that has confused every Kubernetes user exactly once.
+
+Storage follows the same declarative pattern. A PersistentVolumeClaim requests storage of a size and access mode; a StorageClass describes how to provision it dynamically from the cloud or a storage system; the claim binds to a PersistentVolume that outlives any Pod. This separation lets a StatefulSet's database keep its disk across rescheduling. It also introduces real physics: network-attached volumes have latency, availability zones constrain where a volume can attach, and a Pod can sit Pending because its disk lives in a zone with no capacity. Stateless workloads dodge all of this, which is why the platform pushes you toward them.
+
+## Self-healing: probes and reconciliation in action
+
+The self-healing story is three mechanisms composing. First, controllers replace missing Pods: delete a Pod from a Deployment and a replacement appears within seconds, because observed state no longer matches desired state. Second, the kubelet restarts crashed containers according to the Pod's restart policy, with exponential backoff so a crash-looping container does not hammer the node — the infamous CrashLoopBackOff status is this mechanism working as designed, pointing at an application bug. Third, probes let the application report its own health. A readiness probe controls whether a Pod receives Service traffic; failing it removes the Pod from rotation without killing it, perfect for warm-up or temporary overload. A liveness probe controls restart; failing it tells the kubelet the process is wedged and should be replaced. A startup probe protects slow-booting applications from being killed by liveness checks before they finish initializing.
+
+Used well, these produce genuinely resilient systems: a node failure reschedules Pods elsewhere, a bad deploy is rolled back, a hung process is restarted, an overloaded instance stops receiving traffic until it recovers. Used carelessly, they produce flapping — liveness probes that depend on a database, so a database hiccup restarts every Pod at once, converting a blip into an outage. The rule is that liveness should check only the process itself, while readiness may check dependencies.
+
+<Callout title="Debugging starts with describe" tone="orange">
+When a Pod misbehaves, resist guessing. `kubectl describe pod` shows events — scheduling failures, image pull errors, probe failures — in plain language. `kubectl logs --previous` shows why the last container instance died. Between those two commands, most Kubernetes mysteries confess immediately.
+</Callout>
+
+## Scaling, security, and day-two reality
+
+Scaling has two axes. The Horizontal Pod Autoscaler adjusts replica counts based on CPU, memory, or custom metrics; the cluster autoscaler adds or removes nodes when Pods cannot schedule or nodes sit empty. Vertical scaling — right-sizing requests — is increasingly automated by recommendation tooling. None of this rescues an application with a bottleneck elsewhere, but for stateless services it turns traffic spikes into a non-event.
+
+Security is layered. Namespaces partition a cluster between teams or environments, though they are a soft boundary without additional policy. Role-based access control governs who may do what through the API, and service accounts give Pods their own identities. NetworkPolicies restrict which Pods may talk to which, moving from the default allow-all to least-privilege communication. Pod security standards constrain privileged containers and host access. Images should be scanned, pinned by digest for critical workloads, and pulled from registries you control. Kubernetes gives you the mechanisms; a platform team, or a managed service with sane defaults, must still assemble them into policy.
+
+Observability closes the loop. Metrics from the kubelet and applications, centralized logs, distributed tracing, and alerting on symptoms — error rates, latency, saturation — rather than on every Pod restart, are what let operators trust the automation. A cluster you cannot see into is a cluster whose self-healing you will disable at the first incident, losing the point of the platform.
+
+```bash
+kubectl get pods -n production -o wide        # where is everything running?
+kubectl rollout status deployment/api          # is the new version fully out?
+kubectl rollout undo deployment/api            # roll back to the previous template
+kubectl top pods -n production                 # actual CPU and memory vs requests
+kubectl get events --sort-by=.lastTimestamp    # what changed recently?
+```
+
+## When Kubernetes is the wrong answer
+
+Honesty requires the counter-case. Kubernetes is a distributed system operating your distributed system; it adds failure modes, upgrade obligations, and a learning curve that small teams feel acutely. A single service with modest traffic may be happier on a managed container platform or even a well-run virtual machine with a process supervisor. The platform earns its keep when you run many services, need consistent deployment and scaling behavior across them, require portability between clouds or on-premises, or have outgrown hand-managed infrastructure. Managed control planes, GitOps tooling that reconciles cluster state from a repository, and starting with stateless workloads all flatten the curve considerably.
+
+## Conclusion
+
+Strip away the vocabulary and Kubernetes is a bet on one idea: declare desired state, and let reconciliation loops close the gap between declaration and reality, forever. Pods package containers, Deployments keep replicas alive and roll out change safely, Services give stable names to shifting endpoints, probes and resource declarations let the system heal and schedule intelligently. Learn to think in desired state rather than imperative steps, respect the difference between readiness and liveness, size requests from evidence, and the platform stops being a maze of YAML and becomes what it was designed to be — infrastructure that quietly repairs itself while you work on the product.
+
+<ToolBox tools={[{name:'YAML to JSON', href:'https://meridianparagon.com/yaml-to-json', note:'Inspect manifests as JSON to catch structural errors'}, {name:'JSON to YAML', href:'https://meridianparagon.com/json-to-yaml', note:'Turn JSON configuration into Kubernetes-style YAML'}, {name:'Subnet Calculator', href:'https://meridianparagon.com/subnet-calculator', note:'Plan pod and service CIDR ranges without overlaps'}, {name:'Cron Expression Explainer', href:'https://meridianparagon.com/cron-expression-explainer', note:'Decode schedules before putting them in a CronJob'}, {name:'Base64 Encoder', href:'https://meridianparagon.com/base64-encoder', note:'Encode values for Secrets, remembering encoding is not encryption'}]} />

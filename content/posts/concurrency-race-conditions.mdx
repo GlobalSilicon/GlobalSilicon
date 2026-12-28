@@ -1,0 +1,141 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Concurrency and Race Conditions: Locks, Atomics, and Happens-Before
+
+A concurrent program can pass every test on Monday and corrupt its data on Tuesday, with no code change in between. Only the timing differs. That is the defining frustration of concurrency bugs: the program is not one sequence of steps but a vast space of interleavings, and the failing one may occur once in a million runs — usually in production, under load. A counter that loses increments, a cache returning a half-built object, a queue dropping an item when two producers arrive together: these are race conditions, and they appear in ordinary servers, apps, and databases whenever concurrent tasks touch shared mutable state without an agreement about who may touch it, and when.
+
+This article builds the mental model that makes such bugs preventable: why an increment is not simple, what a data race is, how locks and atomics restore order, and what happens-before means.
+
+<KeyTakeaways items={["A race condition is a bug whose outcome depends on timing; a data race is the specific case of unsynchronized concurrent access to the same memory, at least one of them a write.", "Even counter++ is a read, a modify, and a write. Without synchronization, interleavings lose updates, and compilers and CPUs may reorder operations further.", "Locks provide mutual exclusion and visibility: unlocking a mutex happens-before the next lock of the same mutex, so protected writes become visible to the next holder.", "Atomics give indivisible read-modify-write operations and configurable memory ordering, ideal for counters, flags, and lock-free structures — but easy to misuse.", "The safest concurrency is often no shared state at all: confine data to one thread, pass messages, or use immutable snapshots, and reach for locks only where sharing is truly required."]} />
+
+## Concurrency is not parallelism
+
+Parallelism is about execution: computations literally running at the same instant on different cores. Concurrency is about structure: computations making progress over overlapping periods, simultaneous or not. A single-core server with a thousand open connections is highly concurrent and not parallel; a GPU kernel is massively parallel with little coordination, each thread owning its slice of data.
+
+The distinction matters because races belong to concurrency, not parallelism. A race needs only possible interleaving, and preemptive scheduling on one core provides it: a thread can be suspended between any two instructions, including inside what source code presents as one statement. Parallel hardware widens the window — operations genuinely overlap and caches hold stale copies — but the bug was already latent. Conversely, adding cores to a program with no shared mutable state introduces no races at all.
+
+Asynchronous systems remove some races but not the pattern: callbacks cannot be preempted between statements, yet two requests interleaving at an await can still execute a check-then-act sequence against stale state.
+
+## Anatomy of a lost update
+
+Consider the smallest possible shared state: an integer counter incremented by many threads. In most languages, `counter++` looks atomic and is not. It compiles to roughly three steps: load the current value into a register, add one, store the result back. Suppose the counter holds 41 and two threads increment concurrently. Thread A loads 41. Before A stores, thread B loads 41 as well. A stores 42. B, working from its stale copy, also stores 42. Two increments produced a net gain of one. No error is raised, no exception thrown; the count is simply wrong, by an amount that depends on scheduling.
+
+Scale that up and the failure is measurable: eight threads each incrementing a shared counter a million times will typically finish far short of eight million, by a different amount each run. Dressed in business clothing, the same pattern oversells the last seat — two requests read "one remaining," both book it — or double-spends a balance. Check-then-act and read-modify-write account for most real-world races, and both are invisible in sequential review because each thread's logic, read alone, is correct.
+
+There is a subtler layer. Compilers and CPUs reorder memory operations for speed whenever the reordering is unobservable to the thread performing it. Writes may sit in store buffers; loads may be hoisted out of loops. Without synchronization, one thread may never see another's write, or may see writes out of order. Hence the broken flag pattern: A writes data, then sets ready = true; B sees the flag but reads stale data, because nothing forced the data write to become visible first. Sequential intuition promised that order; the hardware never did.
+
+<Callout title="Visibility is half the problem">
+Newcomers to concurrency usually think only about mutual exclusion — stopping two threads from acting at once. The other half is visibility: guaranteeing that writes made by one thread are seen, in the right order, by another. Locks and atomics provide both. A plain shared variable provides neither, which is why "it worked in testing" is evidence of almost nothing.
+</Callout>
+
+## Data races and memory models
+
+Language standards therefore define what concurrent programs mean; these definitions are memory models. Details differ across C++, Java, Go, and Rust, but the core is shared: a data race is concurrent access to the same location, at least one a write, with no synchronization ordering the accesses. In C and C++ that is undefined behavior, and compilers may optimize on the assumption it never happens. Java and Go give weaker but defined semantics. Rust prevents data races at compile time through ownership and borrowing, rejecting the program instead of letting it fail intermittently.
+
+The practical rule is simple: if two threads access the same mutable data and one writes, some mechanism — lock, atomic, channel, join — must order those accesses, or behavior is at best unspecified. "Only a boolean flag" and "worst case, a slightly stale read" are claims about one compiler and CPU that expire without notice. Benign races exist in expert systems justified by exact memory-model clauses; elsewhere, treat the race as a bug.
+
+## Locks: mutual exclusion with a memory guarantee
+
+The mutex — mutual exclusion lock — is the workhorse solution. A thread acquires the lock before touching shared state and releases it afterward; while one thread holds it, others that try to acquire it wait. This serializes the critical sections, so read-modify-write sequences execute as if indivisible. Just as important, mainstream memory models attach a visibility guarantee: everything a thread did before unlocking becomes visible to the next thread that locks the same mutex. The lock is therefore not merely a traffic light; it is a publication mechanism. Data written under a lock and read under the same lock is data you can reason about sequentially, which is exactly the property that makes locks the right default.
+
+```java
+public final class SeatInventory {
+    private int remaining;
+    private final Object lock = new Object();
+
+    public SeatInventory(int seats) {
+        this.remaining = seats;
+    }
+
+    /** Returns true if a seat was reserved. Safe for concurrent calls. */
+    public boolean reserve() {
+        synchronized (lock) {
+            if (remaining == 0) {
+                return false;
+            }
+            remaining--;          // check and act are now indivisible
+            return true;
+        }
+    }
+
+    public int remaining() {
+        synchronized (lock) {     // reads take the lock too: visibility
+            return remaining;
+        }
+    }
+}
+```
+
+Note the details: the lock is private and final, every access including the getter happens under it, the critical section does no I/O, and the invariant — reservations never exceed seats — is preserved entirely inside the lock, so each holder sees a consistent state.
+
+Good lock usage is scope and consistency. Guard each piece of shared state with exactly one documented lock. Keep critical sections small: compute outside, mutate inside. Never call code you do not control while holding a lock, since it may call back or take other locks unpredictably. Prefer constructs that release locks automatically so exceptions cannot leave one held. Reader-writer locks help only when reads dominate and sections are long; for short sections they can be slower than a plain mutex, so measure first.
+
+When you need to compare two versions of a concurrent fix side by side during review, a [diff view of the before-and-after code](https://meridianparagon.com/code-diff-checker) makes it easier to confirm that every access moved inside the lock, and converting event timestamps with an [epoch-to-date converter](https://meridianparagon.com/unix-timestamp-converter) helps line up log lines from different threads when reconstructing an interleaving. Both live among the free [developer tools](https://meridianparagon.com/category/dev-tools) on MeridianParagon.
+
+## Deadlock, livelock, and contention
+
+Locks bring their own failures. In deadlock, thread A holds lock 1 and wants lock 2 while B holds lock 2 and wants lock 1; both wait forever. Four conditions must hold — mutual exclusion, holding while waiting, no preemption, circular wait — so breaking any one prevents it. The standard answer is a global lock ordering: acquire multiple locks in an agreed order, making circular waits impossible. Alternatives include acquiring locks atomically, timed try-lock with backoff, or restructuring to need only one lock. Deadlocks are at least honest: thread dumps show exactly who waits for whom.
+
+Livelock is deadlock's animated cousin: threads keep backing off and retrying in sync without progress; randomized backoff with jitter is the usual cure. Starvation leaves a thread waiting while others are repeatedly preferred, a risk for writers under constant read load. Contention caps throughput when every request passes through one lock; shorten sections, split the lock across independent shards of data, or remove sharing altogether.
+
+<Callout title="The lock ordering rule" tone="orange">
+If a code path ever holds two locks at once, the order in which locks are acquired becomes part of your system's contract. Write the order down, enforce it in review, and treat a violation as a bug even if no deadlock has been observed. Deadlocks are timing-dependent; the absence of a hang in testing proves only that the fatal interleaving has not happened yet.
+</Callout>
+
+## Atomics and compare-and-swap
+
+For a single counter, flag, or reference, a lock is often heavier than necessary. Atomic types provide operations that execute indivisibly in hardware: atomic increment, atomic exchange, and the foundational compare-and-swap (CAS), which sets a location to a new value only if it still holds an expected old value, reporting whether it succeeded. CAS turns read-modify-write into a retry loop: read the current value, compute the new one, attempt the swap, and repeat if another thread got there first. That loop is the building block of lock-free data structures — queues, stacks, counters — where no thread ever blocks waiting for a lock holder, so a suspended thread cannot stall the whole system.
+
+```go
+package main
+
+import "sync/atomic"
+
+type Counter struct{ n atomic.Int64 }
+
+func (c *Counter) Inc() int64 { return c.n.Add(1) } // indivisible
+
+// Compare-and-swap loop: raise the maximum only if we win the race.
+func raiseMax(max *atomic.Int64, candidate int64) {
+    for {
+        current := max.Load()
+        if candidate <= current {
+            return
+        }
+        if max.CompareAndSwap(current, candidate) {
+            return
+        }
+        // Another goroutine updated max first; re-read and retry.
+    }
+}
+```
+
+Atomics expose a dial locks do not: memory ordering. Sequential consistency, the strongest setting, makes operations appear in one global order and is the safe default. Weaker orderings allow more reordering for speed. A release store paired with an acquire load is the publication idiom: write data, release-store the flag; acquire-load the flag, then read data guaranteed visible. Relaxed operations guarantee atomicity only and suit pure counters. Use the strongest ordering until profiling proves it is the bottleneck. And remember the limit: atomics make one location indivisible, but an invariant spanning two variables still needs a lock or a single atomically swapped immutable object.
+
+## Happens-before: the relation that makes reasoning possible
+
+Underneath locks, atomics, channels, and thread lifecycle sits one unifying concept: happens-before. If action A happens-before action B, then A's effects are visible to B and ordered before it. The relation is built from simple rules. Within a thread, earlier statements happen-before later ones. Unlocking a mutex happens-before the next successful lock of that mutex. A release store happens-before an acquire load that reads its value. Starting a thread happens-before everything that thread does; everything a thread does happens-before a successful join on it returns. Sending on a channel happens-before the corresponding receive completes, in languages with that guarantee. And the relation is transitive: if A happens-before B and B happens-before C, then A happens-before C.
+
+This yields a precise test. Two accesses are safe if a chain of happens-before edges orders them; if none exists and one is a write, there is a data race, whatever the tests say. It explains why the plain-variable flag fails — no edge connects writer to reader — and why a mutex or acquire/release pair fixes it by manufacturing that edge. In review, the productive question is not "could these run at once?" but "what orders these accesses?" A shrug means you have found the bug early.
+
+| Mechanism | Guarantees | Best for | Watch out for |
+| --- | --- | --- | --- |
+| Mutex / synchronized block | Mutual exclusion plus visibility | Invariants spanning several fields | Deadlock, contention, holding during I/O |
+| Reader-writer lock | Many readers or one writer, with visibility | Read-heavy state, longer critical sections | Writer starvation, higher overhead |
+| Atomic variable | Indivisible single-location updates, configurable ordering | Counters, flags, lock-free structures | Multi-field invariants, ordering subtleties |
+| Channel / message queue | Ownership transfer with ordering | Pipelines, actor-style designs | Backpressure, unbounded queue growth |
+| Immutable snapshot | Readers need no synchronization at all | Configuration, reference data | Copying cost, stale views by design |
+| Thread confinement | No sharing, hence no races | Per-request state, single-writer designs | Accidental sharing through statics |
+
+## Beyond locks: design the sharing away
+
+The most reliable concurrent code shares as little as possible. Thread confinement keeps mutable state in one thread — request-local variables, a UI thread owning the view, a single writer owning a structure while others send commands. Message passing and actors move data instead of sharing it, so ownership stays singular and the channel supplies ordering. Immutability removes writes: publish a fully built object through an atomic reference and readers need no lock; updates swap in a fresh snapshot. These designs still need bounded queues, backpressure, and tolerance for stale snapshots, but they turn memory-model puzzles into ordinary design questions.
+
+## Testing code that fails one time in a million
+
+Ordinary tests are weak evidence here, because the failing interleaving may be rare and scheduling differs under production load. Stress tests run many threads with randomized delays and assert invariants afterward. Race detectors — ThreadSanitizer, Go's built-in detector — instrument accesses and report unsynchronized pairs even when a run produced the right answer; running suites under one in CI is a high-value habit. Deterministic schedulers can explore or replay interleavings exactly. Above all, document each shared field's guarding mechanism, because nobody can preserve an invariant that was never written down.
+
+Concurrency bugs feel unfair because the code looks right and mostly behaves right. The way out is structure, not vigilance: share as little mutable state as possible, guard the rest with one documented mechanism, keep critical sections short, take locks in a fixed order, use atomics for single values, and ask what orders every pair of accesses. The threads will still interleave unpredictably — but the outcome no longer will.
+
+<ToolBox tools={[{name:'Code Diff Checker', href:'https://meridianparagon.com/code-diff-checker', note:'Compare code before and after a concurrency fix to verify every access is guarded'}, {name:'Unix Timestamp Converter', href:'https://meridianparagon.com/unix-timestamp-converter', note:'Convert log timestamps while reconstructing the order of thread events'}, {name:'UUID Generator', href:'https://meridianparagon.com/uuid-generator', note:'Mint unique identifiers for requests, threads, and log correlation'}, {name:'JSON Formatter', href:'https://meridianparagon.com/json-formatter', note:'Pretty-print shared-state snapshots captured during debugging'}, {name:'SHA Hash Generator', href:'https://meridianparagon.com/sha-hash-generator', note:'Fingerprint state snapshots to detect unexpected mutation'}]} />

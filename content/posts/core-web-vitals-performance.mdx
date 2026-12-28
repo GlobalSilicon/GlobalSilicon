@@ -1,0 +1,106 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Core Web Vitals and Web Performance: LCP, INP, and CLS Done Right
+
+A web page can be beautiful, correct, and commercially useless because it is slow in the specific ways users feel. The hero image arrives after the headline, so the page lurches. A button ignores the first tap while JavaScript churns, so the user taps again and double-submits. Text renders, then jumps down as a banner loads, and the link under the reader's finger is suddenly a different link. For years, performance work struggled to name these experiences precisely enough to fix them. Core Web Vitals are Google's attempt to do exactly that: three field-measured metrics that capture loading, responsiveness, and visual stability from the user's point of view.
+
+The three metrics are Largest Contentful Paint (LCP), which measures how long the main content takes to appear; Interaction to Next Paint (INP), which measures how quickly the page responds to taps, clicks, and key presses; and Cumulative Layout Shift (CLS), which measures how much visible content unexpectedly moves. Each has a "good" threshold assessed at the 75th percentile of real visits, split by mobile and desktop: LCP at or under 2.5 seconds, INP at or under 200 milliseconds, and CLS at or under 0.1. This article explains what each metric actually measures, why pages fail it, and the concrete engineering fixes that move the numbers — in the order that matters, because the cheapest wins are usually structural, not micro-optimizations.
+
+<KeyTakeaways items={["Core Web Vitals measure real-user experience at the 75th percentile: LCP for loading (good: 2.5s or less), INP for responsiveness (good: 200ms or less), and CLS for visual stability (good: 0.1 or less).", "LCP is usually an image, headline, or hero block; fix it by discovering the resource early, prioritizing it, sizing it correctly, and removing render-blocking delays in front of it.", "INP is dominated by long JavaScript tasks on the main thread; break up work, yield to the browser, defer non-essential code, and keep event handlers lean.", "CLS is caused by content arriving without reserved space — images without dimensions, late banners, swapping fonts; reserve space for everything that loads asynchronously.", "Measure in the field, not just the lab: lab tools diagnose, but real-user data at the 75th percentile is what the thresholds judge."]} />
+
+## Field data, lab data, and the 75th percentile
+
+Two kinds of measurement run through all performance work, and confusing them wastes months. Lab data comes from a controlled test — a tool loads your page on a simulated device and network and reports what happened. It is reproducible and diagnostic: it tells you which resource blocked rendering and which script ran long. Field data comes from real visits, collected through browser APIs and aggregated over weeks. It is messy — real devices, real networks, real ad scripts — and it is what Core Web Vitals thresholds actually judge.
+
+The assessment point is the 75th percentile, meaning three quarters of visits must be at or under the threshold. This choice is deliberate: the median would let a miserable quarter of users hide, while the maximum would let one ancient phone on a rural connection fail everyone. Practically, it means optimizing for your fastest users changes nothing; you must improve the experience of the slower half of your audience, who are often on mid-range Android phones and congested networks. It also means a page that scores perfectly in your office test can fail in the field, because your test device is not your users' device. Use the lab to find causes and the field to know whether you have a problem.
+
+A related discipline is setting a performance budget: explicit limits, such as a maximum JavaScript bundle size or a maximum hero-image weight, enforced in your build pipeline. Metrics drift as features accumulate; budgets turn "the page got slower this quarter" from a discovery into a prevented event. The budget numbers matter less than their existence and enforcement.
+
+## LCP: getting the main content on screen
+
+Largest Contentful Paint marks when the largest content element in the viewport — typically a hero image, a headline block, or a video poster — finishes rendering. It is a proxy for "the page looks loaded", and it decomposes into four phases: time to first byte from the server, resource load delay before the browser even starts fetching the LCP resource, the download itself, and render delay after the resource arrives. Each phase has a different fix, so the first diagnostic step is always finding which phase dominates.
+
+Server response time is the floor under everything. A slow origin, an uncached page that requires heavy computation, or a redirect chain delays first byte and therefore everything after it. Caching HTML at a CDN edge, avoiding redirects on the landing URL, and keeping server work lean are unglamorous and decisive. If time to first byte is a second, no front-end trick can produce a good LCP.
+
+Resource load delay is where most LCP failures hide. The browser cannot fetch a hero image it has not discovered. If the image is referenced only inside CSS, injected by JavaScript, or sitting behind a carousel script, discovery waits. The fixes are to put the hero image in the HTML as a real image element, add a preload hint for it when it is genuinely the LCP element, and mark it high priority so the browser schedules it ahead of below-the-fold assets. Symmetrically, lazy-loading the hero image — a common template default — is an own goal: lazy loading is for content below the fold, and applying it to the largest above-the-fold element delays exactly what LCP measures.
+
+Download time is about bytes and format. A 2400-pixel photograph served to a 400-pixel phone screen wastes bandwidth and decode time. Responsive images with srcset let each device fetch an appropriately sized file, and modern formats such as WebP and AVIF typically cut image weight substantially at equal visual quality. Compression quality deserves the same attention: many hero images are exported at quality settings far beyond what eyes can distinguish. Starting by [compressing the hero image](https://meridianparagon.com/image-compressor) and [converting it to a modern format](https://meridianparagon.com/jpg-to-webp) often moves LCP more than any code change; both sit in the free [image tools](https://meridianparagon.com/category/image-tools) collection on MeridianParagon.
+
+Render delay is what happens after the resource arrives: the browser still cannot paint because render-blocking CSS or synchronous JavaScript occupies it. Large stylesheets, unused CSS shipped to every page, and scripts in the document head without defer or async all postpone first paint. Inline the critical CSS needed for above-the-fold content, load the rest asynchronously, defer scripts by default, and audit third-party tags — analytics, chat widgets, A/B testing tools — which routinely cost more LCP than the page's own code.
+
+```html
+<!-- Discoverable, prioritized, right-sized LCP image -->
+<link rel="preload" as="image" href="/hero-800.webp"
+      imagesrcset="/hero-480.webp 480w, /hero-800.webp 800w, /hero-1200.webp 1200w"
+      imagesizes="100vw" fetchpriority="high">
+
+<img src="/hero-800.webp"
+     srcset="/hero-480.webp 480w, /hero-800.webp 800w, /hero-1200.webp 1200w"
+     sizes="100vw"
+     width="1200" height="675"
+     fetchpriority="high" alt="Product dashboard overview">
+```
+
+<Callout title="Preload only what paints">
+Preloading is a priority claim, and priority claimed for everything is priority for nothing. Preload the one resource that is your LCP element — usually the hero image or a critical font — and let everything else load normally. Preloading below-the-fold images or scripts steals bandwidth from the content LCP actually measures and makes the metric worse.
+</Callout>
+
+## INP: responding before the user doubts
+
+Interaction to Next Paint replaced First Input Delay as a Core Web Vital because first impressions were never the whole story. INP observes nearly all interactions during a visit — taps, clicks, key presses — and reports a value near the worst of them, so a page that responds crisply to the first click but freezes on the checkout button fails. Each interaction's latency has three parts: input delay while the main thread is busy with other work, processing time in your event handlers, and presentation delay while the browser renders the visual response. The good threshold is 200 milliseconds, which is roughly the boundary below which an interface feels immediate.
+
+The root cause of bad INP is almost always long tasks: stretches of JavaScript that monopolize the main thread for 50 milliseconds or more, during which the browser cannot respond to input or paint. Heavy frameworks hydrating a page, analytics and advertising scripts, large JSON parsing, synchronous layout calculations, and click handlers that do expensive work before giving visual feedback all produce them. A user who taps during a 400-millisecond task experiences a dead button, then possibly a double action when both taps finally process.
+
+The fixes follow from the mechanism. Break long tasks into smaller chunks and yield to the browser between them, using scheduling APIs or simply awaiting a frame, so input can interleave. Move genuinely heavy computation — parsing, filtering large datasets, image processing — to a web worker, off the main thread entirely. Defer or lazy-load JavaScript that is not needed for the initial view: below-the-fold widgets, chat tools, and rarely used features should not compete with the first interaction. Trim the bundle itself, because every kilobyte of JavaScript is parse and execution time on a mid-range phone, not just download time. And in event handlers, give visual feedback first — update the button state, show the spinner — then do the expensive work, so presentation is not held hostage by processing.
+
+```js
+// Yielding: split a long task so input can interleave
+async function processItems(items) {
+  for (let i = 0; i < items.length; i++) {
+    updateRow(items[i]);
+    if (i % 50 === 49) {
+      // Hand control back to the browser; pending taps
+      // and paints get a chance to run before we continue.
+      await new Promise(requestAnimationFrame);
+    }
+  }
+}
+
+button.addEventListener('click', async () => {
+  button.disabled = true;
+  button.textContent = 'Saving…';   // paint feedback first
+  await saveChanges();              // expensive work after
+  button.textContent = 'Saved';
+});
+```
+
+Third-party scripts deserve special suspicion for INP, because they run on your main thread with your users' patience but outside your code review. Tag managers accumulate years of forgotten pixels; each one is a potential long task at the worst moment. Audit them, load what survives asynchronously, and consider delaying non-essential tags until after the page is interactive or the user has engaged.
+
+## CLS: keeping the page still
+
+Cumulative Layout Shift measures unexpected movement of visible elements, scoring each shift by how much of the viewport moved and how far, summed over the visit. A score of 0.1 or less is good. CLS is the metric users describe with the most anger, because it causes concrete harm: the tap that lands on an ad instead of a link, the paragraph that jumps away mid-sentence, the button that moves as it is pressed.
+
+Nearly every layout shift has the same cause: something rendered before its final size was known, and the browser had to reflow when the truth arrived. Images and videos without width and height attributes are the classic case; the browser reserves no space, then pushes content down when the file loads. The fix is free — declare dimensions, or an aspect-ratio in CSS, so space is reserved before the bytes arrive. Embedded content behaves the same way: iframes, ads, maps, and social widgets need reserved containers with minimum heights, sized for the content that will eventually fill them, including the empty state if the ad fails to load.
+
+Fonts cause a subtler shift. Text first renders in a fallback font, then swaps to the web font with different metrics, reflowing every line. Mitigations include using font-display settings thoughtfully, preloading the critical font, choosing fallback fonts with similar metrics, and using size-adjust overrides to make the fallback occupy nearly the same space as the real font. Late-injected banners — cookie notices, newsletter bars, promotional strips that push content down after load — are a design choice disguised as a bug; overlay them, reserve their space from the start, or accept the CLS cost knowingly. Animations should move elements with transforms rather than properties that trigger layout, since transform-based motion does not count as layout shift.
+
+<Callout title="Reserve space, even for failure" tone="orange">
+When reserving space for ads, embeds, or banners, reserve it for the failure case too. If a slot collapses when no ad fills it, content below jumps up — a layout shift caused by nothing arriving. A stable empty box beats a collapsing one, for CLS and for readers mid-paragraph.
+</Callout>
+
+## Putting it together: a sane workflow
+
+| Metric | Good threshold | Usually caused by | First fixes |
+| --- | --- | --- | --- |
+| LCP | 2.5s or less | Slow server, undiscovered or oversized hero image, render-blocking CSS/JS | Cache HTML, preload and prioritize the hero, responsive modern-format images, defer scripts |
+| INP | 200ms or less | Long JavaScript tasks, heavy hydration, third-party scripts, expensive handlers | Split tasks and yield, web workers, lazy-load code, shrink bundles, feedback-first handlers |
+| CLS | 0.1 or less | Images without dimensions, late banners and embeds, font swaps | Width/height or aspect-ratio, reserved containers, font metric matching, overlay banners |
+
+Start from field data: which metric fails, on which page templates, on mobile or desktop? A site-wide CLS failure with one template responsible is a different project from an INP failure everywhere. Then reproduce in the lab with throttling that resembles your users' devices, find the dominant phase or task, and fix the structural cause before micro-optimizing. Ship, then watch field data over the following weeks — field metrics move slowly because they aggregate rolling windows of real visits, so a fix deployed today may take weeks to fully register. That lag is another argument for budgets and lab checks in the pipeline: they catch regressions immediately, while field data confirms the real-world result.
+
+Two cautions keep the work honest. First, do not chase the metrics at the expense of the experience they proxy: removing the hero image entirely would improve LCP and harm the page. The metrics are instruments, not the goal. Second, beware averages quoted without percentiles and lab scores quoted as if they were field results; much performance folklore is one office's fast laptop generalized to the world.
+
+Done right, Core Web Vitals work is simply user-respecting engineering with numbers attached: main content that appears promptly because it was prioritized and right-sized, interactions that respond because the main thread was kept free, and pages that hold still because space was reserved for everything that loads. Fix those three, in that structural spirit, and the thresholds tend to take care of themselves — along with the users who never knew the metrics' names but always knew when a page felt broken.
+
+<ToolBox tools={[{name:'Image Compressor', href:'https://meridianparagon.com/image-compressor', note:'Shrink hero images to cut LCP download time'}, {name:'JPG to WebP', href:'https://meridianparagon.com/jpg-to-webp', note:'Convert photos to a modern, lighter format for faster painting'}, {name:'CSS Minifier', href:'https://meridianparagon.com/css-minifier', note:'Reduce render-blocking stylesheet size'}, {name:'HTML Minifier', href:'https://meridianparagon.com/html-minifier', note:'Trim document weight so first byte becomes first paint sooner'}, {name:'SVG Optimizer', href:'https://meridianparagon.com/svg-optimizer', note:'Strip bloat from icons and illustrations without visual loss'}]} />

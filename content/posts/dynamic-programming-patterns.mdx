@@ -1,0 +1,123 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Dynamic Programming Patterns: From Memoization to State Machines
+
+Dynamic programming has an undeserved reputation as a bag of tricks — a knapsack here, a longest-common-subsequence there, each memorized separately and forgotten separately. The reality is almost the opposite. Dynamic programming, or DP, is one idea applied with discipline: when a problem can be broken into overlapping subproblems whose optimal solutions compose into an optimal solution for the whole, solve each subproblem once, remember the answer, and build upward. Richard Bellman named the technique in the 1950s, half-joking that "dynamic" sounded impressive enough to shield the work from skeptics, but the mathematics underneath — optimal substructure and the principle of optimality — is exact, and it powers everything from sequence alignment in bioinformatics to shortest paths, spell checking, resource allocation, and the Viterbi algorithm inside speech recognition.
+
+What makes DP feel hard is rarely the code. The code is usually a loop and an array. The hard part is the modeling step that comes before: deciding what a state is, what choices transition between states, and in what order states can be resolved. Get the state definition right and the recurrence nearly writes itself; get it wrong and no amount of clever coding rescues the solution. This article treats DP as a set of reusable patterns rather than a list of famous problems: memoization and tabulation as the two evaluation strategies, then the recurring shapes — one-dimensional sequences, knapsack-style selection, grids, intervals and strings, and state machines — followed by space optimization, solution reconstruction, and the failure modes that separate a correct recurrence from a plausible-looking one.
+
+<KeyTakeaways items={["DP applies when a problem has optimal substructure and overlapping subproblems; without both, memoization buys nothing.", "The state definition is the design decision: it must capture everything the future needs and nothing it does not.", "Memoization (top-down) and tabulation (bottom-up) compute the same table; they differ in order, overhead, and which states get visited.", "Most problems reduce to a few patterns: linear sequences, knapsack selection, grids, intervals, strings, and finite-state machines.", "Complexity is states multiplied by transitions per state — count both before writing code, and optimize space only after correctness."]} />
+
+## The two properties that make DP possible
+
+Optimal substructure means an optimal solution can be assembled from optimal solutions to its subproblems. The shortest path from A to C passing through B consists of a shortest path from A to B and a shortest path from B to C; if either leg could be improved, the whole could be too. Overlapping subproblems means the recursion revisits the same subproblems many times, so remembering answers converts exponential recomputation into polynomial table-filling. Fibonacci numbers are the toy example: the naive recursion recomputes `fib(n-2)` inside both branches, and the call tree grows exponentially, while the set of distinct subproblems is only `n + 1`.
+
+Both properties must hold. Divide and conquer algorithms like merge sort have optimal substructure in a loose sense but their subproblems are disjoint, so there is nothing to reuse.
+
+The modeling vocabulary is small. A state is a complete description of a subproblem: an index, a pair of indices, a remaining capacity, a position plus a flag. A transition expresses the answer for a state in terms of answers for smaller states, usually as a minimum, maximum, sum, or boolean combination over the available choices. Base cases anchor the recursion where no choices remain. Everything else — arrays, loops, recursion limits — is implementation. When a DP solution is wrong, it is almost always because the state omitted something the future depends on, or included something irrelevant that exploded the table.
+
+## Memoization: recursion with a memory
+
+Top-down DP keeps the recursive structure of the problem and adds a cache. Write the function you wish you could afford — `solve(state)` returning the optimal value, trying every choice and recursing — then memoize it so each distinct state is computed once. The appeal is fidelity: the code mirrors the mathematical recurrence, base cases sit where intuition puts them, and only states actually reachable from the initial call are ever computed. For sparse problems, where the reachable states are a tiny fraction of the conceivable table, that laziness is a genuine asymptotic advantage.
+
+```python
+from functools import lru_cache
+
+def coin_change(coins, amount):
+    @lru_cache(maxsize=None)
+    def best(remaining):
+        if remaining == 0:
+            return 0
+        if remaining < 0:
+            return float("inf")
+        return 1 + min(best(remaining - c) for c in coins)
+    result = best(amount)
+    return result if result != float("inf") else -1
+```
+
+The costs are equally concrete. Recursion depth is bounded by the longest chain of states, which overflows the stack for a linear problem with a hundred thousand steps unless the limit is raised carefully. Each call carries function-call and hashing overhead, so constant factors are worse than a tight loop. And the cache key must capture the entire state — forget one component and the memo returns answers computed under different assumptions, a bug that produces confidently wrong results. Memoization is the right first draft almost always: get the recurrence correct top-down, verify it on small cases against brute force, then decide whether the bottom-up form is worth it.
+
+<Callout title="Define the state in a sentence">
+Before coding, say out loud: "dp[i] is the best achievable value considering the first i items, and nothing else matters." If the sentence needs a caveat — "…except whether we took the previous one" — that caveat belongs in the state. Most DP bugs are sentences that were never finished.
+</Callout>
+
+## Tabulation: filling the table in dependency order
+
+Bottom-up DP inverts the process. Enumerate every state, order them so each state's dependencies are computed before it, and fill a table iteratively. There is no recursion, no hashing, and the memory access pattern is predictable, which makes tabulation faster in practice and friendlier to space optimization. The intellectual work shifts to finding the order: increasing index for sequences, increasing capacity or item count for knapsack, row by row for grids, increasing length for intervals.
+
+```python
+def coin_change(coins, amount):
+    INF = float("inf")
+    dp = [INF] * (amount + 1)
+    dp[0] = 0
+    for total in range(1, amount + 1):
+        for c in coins:
+            if c <= total:
+                dp[total] = min(dp[total], dp[total - c] + 1)
+    return dp[amount] if dp[amount] != INF else -1
+```
+
+Tabulation computes every state in the table whether or not the answer needs it, which wastes work on sparse problems but simplifies reasoning about completeness. It also exposes the dependency footprint: if `dp[i]` depends only on `dp[i-1]` and `dp[i-2]`, the whole array collapses to two variables. That observation, applied pattern by pattern, is where most DP space optimizations come from — and it is invisible in the memoized form, where the cache must retain everything because future calls are unpredictable.
+
+Experimenting with small random instances is the fastest way to build intuition for these recurrences: generate test values with a [random number generator](https://meridianparagon.com/random-number-generator), scale up to structured cases with a [fake data generator](https://meridianparagon.com/fake-data-generator), and compare your DP against a brute-force implementation on thousands of tiny inputs. Both are part of the [education and productivity tools](https://meridianparagon.com/category/education-productivity) collection on MeridianParagon, and the brute-force cross-check is the single most effective debugging habit in this whole subject.
+
+## Pattern one: linear sequences
+
+The simplest family walks a sequence once, with `dp[i]` summarizing the best result for a prefix ending at or considering position `i`. Climbing stairs, house robber, maximum subarray, and longest increasing subsequence all live here, differing in what the transition looks back at. House robber is the archetype: at each house, either skip it and keep the previous optimum, or rob it and add its value to the optimum from two houses back. The state needs no flag for "did we rob the previous house," because the transition structure encodes that constraint by jumping over it.
+
+Longest increasing subsequence shows the pattern stretching. The quadratic version defines `dp[i]` as the length of the best subsequence ending exactly at `i`, transitioning over every earlier smaller element. The faster version maintains, for each possible length, the smallest possible tail value — a different state definition that enables binary search and an `O(n log n)` solution.
+
+## Pattern two: knapsack and selection under a budget
+
+Knapsack problems add a resource dimension. Given items with weights and values and a capacity, choose a subset maximizing value without exceeding the budget. The state becomes two-dimensional — first `i` items, capacity `w` — and the transition is the eternal take-it-or-leave-it: skip item `i`, or take it and add its value to the optimum at reduced capacity. The 0/1 variant allows each item once; the unbounded variant allows unlimited copies, which in tabulation is expressed by iterating capacity forward instead of backward, a one-character change with a completely different meaning. Subset sum, partition problems, and coin-change counting are all knapsack in different clothing: feasibility instead of optimization, counting instead of maximizing.
+
+```python
+def knapsack(weights, values, capacity):
+    dp = [0] * (capacity + 1)
+    for weight, value in zip(weights, values):
+        for cap in range(capacity, weight - 1, -1):  # backward: each item once
+            dp[cap] = max(dp[cap], dp[cap - weight] + value)
+    return dp[capacity]
+```
+
+The backward iteration deserves emphasis because it is the most common silent bug in the pattern. Iterating forward in the one-dimensional form lets the same item be taken repeatedly within a single pass, quietly converting a 0/1 knapsack into an unbounded one. The code still runs, the answer still looks plausible, and only a brute-force check on small inputs reveals that the model changed. Pseudo-polynomial complexity is the other caveat: `O(n × capacity)` is polynomial in the numeric value of the capacity, not in the number of bits needed to write it down, so a capacity of a billion makes the table impossible even for few items.
+
+## Pattern three: grids, intervals, and strings
+
+Grid DP treats position as the state: `dp[r][c]` is the best result reaching cell `(r, c)`, transitioning from the neighbors that can move into it — typically above and left. Unique paths, minimum path sum, and edit distance on a grid of characters are the same shape. Obstacles simply zero out or invalidate states, and the boundary row and column are base cases that must be initialized with the same care as the recurrence, because an off-by-one at the edge propagates through the entire table.
+
+Interval DP flips the dimension: the state is a range `[i, j]`, and transitions split the range at some point `k`, combining optimal answers for the two halves. Matrix chain multiplication, optimal binary search trees, burst balloons, and palindromic partitioning live here. The evaluation order is by increasing interval length, since every split produces strictly shorter intervals, and the complexity is typically cubic — `O(n²)` states with `O(n)` splits each.
+
+String DP combines both intuitions. Longest common subsequence and edit distance define `dp[i][j]` over prefixes of two strings: if the current characters match, extend the diagonal answer; otherwise take the best of deleting, inserting, or substituting. These recurrences sit inside diff tools, version control, spell checkers, and DNA alignment, where the scoring scheme changes but the table structure does not. Rolling-array optimization reduces the memory to one row, at the cost of losing the ability to reconstruct the alignment — a trade-off to make deliberately, not by reflex.
+
+| Pattern | State | Transition looks at | Typical complexity |
+| --- | --- | --- | --- |
+| Linear sequence | Position `i` | Previous positions | `O(n)` to `O(n²)` |
+| 0/1 knapsack | Items × capacity | Skip, or take at reduced capacity | `O(n × capacity)` |
+| Grid | Cell `(r, c)` | Neighboring cells | `O(rows × cols)` |
+| Interval | Range `[i, j]` | Every split point | `O(n³)` |
+| Two strings | Prefix pair `(i, j)` | Diagonal and adjacent prefixes | `O(n × m)` |
+| State machine | Position × mode | Allowed mode changes | `O(n × modes)` |
+
+## Pattern four: DP as a state machine
+
+The most transferable pattern treats DP as a finite-state machine scanning an input. The state is position plus mode — holding a stock or not, inside a transaction cooldown, having used a deletion or not, matching a pattern at a particular phase — and transitions are the machine's allowed moves, each carrying a cost or reward. Stock-trading problems with transaction limits, cooldowns, and fees are the canonical exercise: once the modes are named (holding, sold, resting), the recurrence is just bookkeeping over which moves are legal from each mode. Regular-expression matching and the Viterbi algorithm for hidden Markov models are the same construction at larger scale: a trellis of states over time, transitions with scores, and the best path recovered by backpointers.
+
+This framing clarifies problems that resist the other patterns. If a process has phases and rules about moving between them, draw the machine first. Nodes become the mode component of the state, edges become transitions, and the DP table is the machine unrolled over time.
+
+<Callout title="Reconstructing the answer, not just its value" tone="orange">
+Most recurrences compute an optimal value; real systems usually need the optimal choices themselves — the items, the path, the alignment. Store a parent pointer or decision alongside each state, or walk the finished table backward re-deriving which transition must have produced each value. Space-optimized rolling arrays destroy this information, so decide whether you need the witness before optimizing it away.
+</Callout>
+
+## Complexity, correctness, and common failure modes
+
+The complexity formula is always the same: number of states multiplied by work per transition. Counting states honestly — including every flag and dimension — predicts both time and memory before a line of code exists, and it immediately exposes state definitions that are too rich. A state carrying a full subset is `2^n` states, which is sometimes the intended exponential DP over subsets, as in traveling-salesman formulations, and sometimes a sign that the modeling went wrong. Bitmask DP is the deliberate version: represent a set as bits in an integer, transition by adding one element, and solve problems up to about twenty elements that no polynomial algorithm can touch.
+
+Correctness rests on the base cases and on the transition considering every legal choice exactly under the state's assumptions. The recurring failures are few and diagnosable. Missing base cases let invalid states leak in with default values. Wrong iteration order reads states that have not been computed yet — or, in knapsack, states that were updated too recently. Integer overflow and sentinel values like infinity participating in arithmetic corrupt comparisons. And the deepest failure, a state that omits relevant history, produces answers that are optimal for a different problem than the one asked. The antidote to all of them is the same: a brute-force oracle for small inputs, property checks such as "the answer never exceeds the sum of positive values," and hand-computed tables for the smallest nontrivial case, printed and inspected cell by cell.
+
+## Conclusion
+
+Dynamic programming is not a catalogue of famous problems; it is a modeling discipline. Find the optimal substructure, define a state that captures exactly what the future needs, write the transition over every legal choice, and evaluate the states in dependency order — top-down with a cache when reachability is sparse, bottom-up with a table when it is dense. The patterns then recur everywhere: sequences, budgets, grids, intervals, strings, and machines with modes. Master the state sentence, verify against brute force, count states before coding, and DP stops being the topic programmers fear in interviews. It becomes what it was for Bellman: a systematic way to turn exponential search into polynomial bookkeeping, and one of the most reliable tools in the algorithmic repertoire.
+
+<ToolBox tools={[{name:'Random Number Generator', href:'https://meridianparagon.com/random-number-generator', note:'Generate small random instances to test recurrences against brute force'}, {name:'Fake Data Generator', href:'https://meridianparagon.com/fake-data-generator', note:'Build larger structured test cases for knapsack and grid problems'}, {name:'Line Sorter', href:'https://meridianparagon.com/line-sorter', note:'Sort candidate values while checking subsequence and selection logic'}, {name:'Number Base Converter', href:'https://meridianparagon.com/number-base-converter', note:'Inspect bitmask states when working with subset DP'}, {name:'Code Diff Checker', href:'https://meridianparagon.com/code-diff-checker', note:'Compare memoized and tabulated versions line by line'}]} />

@@ -1,0 +1,91 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Speech Recognition Explained: From Sound Waves to Whisper
+
+Speech recognition feels like magic when it works: you talk, and words appear, correctly spelled and punctuated, a fraction of a second later. Underneath that experience is one of the hardest signal-processing problems in computing. A voice is a continuous wave of air pressure, shaped by vocal cords, tongue, lips, room acoustics, microphone quality, background noise, accent, and speaking speed. The same word spoken by two people produces waveforms that look almost nothing alike, and the same person rarely produces the same waveform twice. Automatic speech recognition, or ASR, is the discipline of turning that unruly physical signal into a discrete sequence of words — and doing it reliably enough that people trust it with dictation, captions, voice assistants, medical notes, and call-center transcripts.
+
+This article follows the full journey. We start with how sound becomes numbers, then how those numbers become features a model can learn from, then how classical systems combined acoustic models and language models to decode speech. From there we cover the deep-learning architectures that replaced them — CTC, RNN-T, and attention-based encoder-decoders — and use OpenAI's Whisper as a case study in what large-scale weakly supervised training changed. Finally we look at streaming versus offline recognition, how accuracy is measured, and what separates a demo from a production system.
+
+<KeyTakeaways items={["Speech becomes data through sampling and quantization; most recognizers work at 16 kHz mono, capturing the frequencies that carry intelligibility.", "Models rarely consume raw waveforms directly — they consume time-frequency features such as log-mel spectrograms that expose the structure of speech.", "Classical ASR combined an acoustic model, a pronunciation dictionary, and a language model, decoded with search; deep learning merged these pieces into neural networks.", "CTC, RNN-T, and attention encoder-decoders solve the alignment problem — matching audio frames to text — in different ways, with different streaming trade-offs.", "Whisper showed that training on hundreds of thousands of hours of weakly labeled audio yields robust multilingual transcription, but hallucination, latency, and domain mismatch still need engineering."]} />
+
+## Sound is a wave, and computers need numbers
+
+A microphone converts variations in air pressure into a varying voltage. An analog-to-digital converter then samples that voltage thousands of times per second and quantizes each sample to a number, typically a 16-bit integer or a 32-bit float. The sampling rate determines the highest frequency that can be represented: by the Nyquist theorem, you need at least two samples per cycle, so a 16 kHz sample rate captures frequencies up to 8 kHz. That is enough for speech intelligibility — the fundamental frequency of a voice sits between roughly 85 and 300 Hz, and the formants that distinguish vowels live below about 4 kHz — which is why 16 kHz mono is the lingua franca of ASR. Music uses 44.1 or 48 kHz because fidelity matters there; recognition cares about phonetic information, not beauty.
+
+Before any model sees the audio, a production pipeline usually normalizes it. Stereo is mixed down to mono. Loudness is leveled so a whisper and a shout occupy a similar numeric range. A high-pass filter removes rumble below the speech band. Voice activity detection, or VAD, finds the segments that actually contain speech, so the recognizer does not waste computation — or invent words — during silence. These steps sound mundane, but a large share of real-world ASR failures are really audio-pipeline failures: clipped recordings, the wrong sample rate silently resampled, a headset microphone rubbing against clothing. If you want to hear what your pipeline hears, it helps to [record a clean test clip in your browser](https://meridianparagon.com/voice-recorder) and listen back before blaming the model, and to [trim silence from the ends of a recording](https://meridianparagon.com/audio-trimmer) so endpointing problems become visible. Both utilities live in the free [audio tools](https://meridianparagon.com/category/audio-tools) collection on MeridianParagon.
+
+## From waveform to features: spectrograms and mel scale
+
+A second of 16 kHz audio is 16,000 numbers, and the relationship between those numbers and words is deeply indirect. So recognizers transform the waveform into a representation that exposes speech structure. The standard approach slices audio into short overlapping frames — typically 25 milliseconds long, advancing every 10 milliseconds — and computes a frequency spectrum for each frame using the Fourier transform. Stacking those spectra over time gives a spectrogram: time on one axis, frequency on the other, energy as intensity. Vowels appear as horizontal bands of harmonic energy, fricatives like "s" and "f" as noisy high-frequency clouds, and plosives like "p" and "t" as brief vertical bursts followed by silence.
+
+Human hearing does not perceive frequency linearly; we resolve fine differences at low frequencies and coarse ones at high frequencies. The mel scale models that perception, and a mel spectrogram warps the frequency axis accordingly, usually into 80 mel bins. Taking the logarithm of the energy compresses the dynamic range the way hearing does. The result, a log-mel spectrogram, is the input to Whisper and most modern recognizers: a two-dimensional image of sound, 100 frames per second, 80 numbers per frame. Earlier systems went one step further and computed MFCCs — mel-frequency cepstral coefficients — decorrelating the mel spectrum into a compact set of coefficients that suited the Gaussian mixture models of the time. Deep networks prefer the richer log-mel representation and learn their own compression.
+
+<Callout title="Why 25-millisecond frames?">
+Speech is non-stationary: the vocal tract changes shape constantly. Over a 25 ms window, however, it is approximately still, so a spectrum computed on that slice is meaningful. Shorter windows blur frequency resolution; longer windows smear fast consonants. The 25 ms window with a 10 ms hop is a decades-old compromise that survived every architecture change since.
+</Callout>
+
+## The classical recipe: acoustic model, dictionary, language model
+
+For roughly three decades, ASR systems shared one architecture. Speech was modeled as a sequence of phonemes, the smallest units of sound that distinguish words — English has around 40. A pronunciation dictionary mapped each word to its phoneme sequence. An acoustic model estimated the probability of the observed features given each phoneme, originally with Gaussian mixture models attached to hidden Markov models, or HMMs, which handled the fact that phonemes stretch and compress in time. A language model — typically an n-gram model counting word sequences in large text corpora — estimated which word sequences were plausible. Decoding combined all three: find the word sequence that maximizes acoustic evidence times linguistic plausibility, searched efficiently with beam search over a vast graph of possibilities.
+
+This modular design had real virtues. Each piece could be improved, inspected, and adapted separately; a hospital could add medical vocabulary to the dictionary and retrain the language model on clinical notes. But it also had ceilings. GMMs modeled each frame almost independently, ignoring long context. The components were trained separately against mismatched objectives, so the system as a whole was never optimized for the thing it was judged on: word accuracy. And building a good system for a new language meant assembling dictionaries, phoneme sets, and transcribed corpora by hand — months of expert work before the first transcript.
+
+## Deep learning merges the pieces
+
+Deep neural networks dismantled the classical pipeline piece by piece. First, neural networks replaced GMMs as the acoustic model, giving large accuracy gains while keeping the HMM scaffolding. Then end-to-end architectures removed the scaffolding entirely, learning to map features directly to characters or subword units. The central difficulty is alignment: 100 audio frames per second must become perhaps 15 characters per second, and nobody labels which frame produced which letter. Three families of solutions dominate.
+
+Connectionist temporal classification, or CTC, adds a special blank symbol and lets the network emit a symbol distribution at every frame; the probability of a transcript is the sum over all frame-level alignments that collapse to it. CTC trains efficiently and streams naturally, but it assumes outputs are conditionally independent given the audio, so it leans on an external language model for fluency. RNN-T, the recurrent neural transducer, adds a prediction network that conditions each output on previous outputs, fixing CTC's independence assumption while remaining streamable — which is why it powers much on-device dictation. Attention-based encoder-decoders take the opposite approach: an encoder turns audio into a sequence of representations, and a decoder generates text token by token, attending to whichever audio frames are relevant. They are typically the most accurate offline, especially with large training sets, but standard attention looks at the whole utterance, which fights against low-latency streaming.
+
+| Architecture | Alignment mechanism | Streaming | Language modeling | Typical use |
+| --- | --- | --- | --- | --- |
+| HMM-GMM / HMM-DNN | Explicit phoneme states | Yes | Separate n-gram model | Legacy telephony, embedded |
+| CTC | Blank symbol, summed alignments | Yes | External model helps | Fast transcription, alignment |
+| RNN-T | Joint network over frames and tokens | Yes | Built into prediction network | On-device dictation, assistants |
+| Attention encoder-decoder | Learned attention over encoder states | Hard | Built into decoder | Offline transcription, Whisper |
+| Conformer variants | Convolution plus self-attention encoder | Possible with chunking | Depends on decoder | State-of-the-art hybrid systems |
+
+Modern encoders often use the Conformer design, interleaving convolution — excellent at local patterns like formant transitions — with self-attention for long-range context. The pattern across all of this is consistent: hand-designed structure is replaced by learned structure, given enough data and compute.
+
+## Whisper: what scale changed
+
+Whisper, released by OpenAI in 2022, is an attention encoder-decoder Transformer trained on 680,000 hours of audio paired with transcripts gathered from the web — weakly supervised data, noisy and imperfect, but enormous and diverse. The model consumes 80-channel log-mel spectrograms in 30-second windows and is trained on multiple tasks at once, selected by special tokens: transcription, translation into English, language identification, voice activity detection, and timestamp prediction. That multitask format is elegant — one model, many behaviors, controlled by a prefix.
+
+The result was a step change in robustness. Whisper handles accents, background noise, technical vocabulary, and dozens of languages without fine-tuning, and it produces punctuation and capitalization that earlier systems needed separate models for. Open weights in sizes from tiny to large made it the default starting point for transcription products. But scale brought characteristic failure modes. Because the decoder is a strong language model, it can hallucinate fluent text during silence or noise, repeat phrases in loops, or confidently transcribe words that were never said — errors that look plausible, which makes them dangerous. It is also not natively streaming, and its accuracy on low-resource languages, children's speech, and far-field audio still trails its English performance. The engineering response is to wrap it: VAD to gate silence, confidence and no-speech probability thresholds, repetition detection, and human review where transcripts carry consequences.
+
+```python
+import whisper
+
+model = whisper.load_model("large-v3")
+
+result = model.transcribe(
+    "meeting.wav",
+    language="en",          # or None to auto-detect
+    word_timestamps=True,   # per-word timing for captions
+    vad_filter=True,        # skip silence to reduce hallucination
+    condition_on_previous_text=False,  # avoid repetition loops
+)
+
+for segment in result["segments"]:
+    print(f"[{segment['start']:6.2f} -> {segment['end']:6.2f}] {segment['text']}")
+```
+
+That short script hides serious machinery: audio is resampled to 16 kHz, converted to a log-mel spectrogram, encoded by a Transformer, and decoded with beam search or greedy sampling under a temperature schedule that retries degenerate outputs. Knowing the machinery matters when transcripts go wrong, because each stage has its own signature failure.
+
+<Callout title="Hallucination is a language-model feature" tone="orange">
+A decoder trained to produce fluent text will produce fluent text even when the audio gives it nothing to work with. Treat silence, music, and noise as adversarial inputs: gate them with voice activity detection, check no-speech probabilities, and never present raw ASR output as a verbatim record in legal or medical settings without review.
+</Callout>
+
+## Streaming, latency, and the shape of a real system
+
+Offline transcription can wait for the whole file; a voice assistant cannot. Streaming recognizers emit partial hypotheses as audio arrives, revising them as context accumulates, and must decide when the user has finished speaking — endpointing — balancing responsiveness against cutting people off mid-thought. Every design choice trades latency against accuracy: smaller models and chunked attention respond faster but err more; waiting for more right-context improves word accuracy and delays the answer. Production systems therefore layer components around the model: VAD and endpointing, diarization to answer who spoke when, punctuation and casing restoration, inverse text normalization to turn "twenty twenty six" into "2026", and domain adaptation through vocabulary biasing or fine-tuning on in-domain audio.
+
+Evaluation keeps everyone honest. The standard metric is word error rate: substitutions plus deletions plus insertions, divided by the number of words in the reference transcript. A WER of 5 percent means roughly one word in twenty is wrong — excellent for captions, questionable for a contract. Character error rate suits languages without clear word boundaries. But a single average hides the distribution that matters: accuracy varies by accent, age, dialect, microphone, and noise, and a system that is superb on studio English and poor on accented speech in a noisy room has a fairness problem as well as an engineering one. Serious teams report WER sliced by those conditions, on test sets that resemble deployment, not just clean benchmark audio.
+
+Privacy shapes architecture too. On-device models keep audio on the phone, work offline, and respond instantly, at the cost of model size and accuracy. Cloud models are larger and easier to update but send voice — biometric data — off the device. Hybrid designs route easy utterances locally and escalate hard ones. There is no universally right answer; there is only a deliberate one.
+
+## Conclusion
+
+Speech recognition progressed by replacing hand-built structure with learned structure at every level: MFCCs gave way to log-mel features, GMMs to neural acoustic models, phoneme dictionaries and n-gram language models to end-to-end networks, and curated corpora to web-scale weak supervision. Yet the fundamentals still govern quality. Clean 16 kHz audio, sensible features, an architecture matched to your latency budget, honest WER measurement across real conditions, and guardrails against hallucination matter more than any single model release. Understand the path from sound wave to spectrogram to tokens, and Whisper stops being magic — it becomes what it is: a very good component in a system you still have to engineer.
+
+<ToolBox tools={[{name:'Voice Recorder', href:'https://meridianparagon.com/voice-recorder', note:'Record clean test clips to check what your pipeline hears'}, {name:'Audio Converter', href:'https://meridianparagon.com/audio-converter', note:'Convert recordings to the format your recognizer expects'}, {name:'Audio Trimmer', href:'https://meridianparagon.com/audio-trimmer', note:'Cut silence and noise from the ends of a recording'}, {name:'Add Subtitles to Video', href:'https://meridianparagon.com/add-subtitles-to-video', note:'Turn transcripts into captions on your video'}, {name:'Word Counter', href:'https://meridianparagon.com/word-counter', note:'Measure transcript length and speaking rate'}]} />
