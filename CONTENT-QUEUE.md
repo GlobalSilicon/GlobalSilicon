@@ -99,9 +99,22 @@ Rules: English, CS/tech only, 1500+ words research-level, local generated cover 
 79. ai-safety-alignment (Artificial Intelligence)
 80. platform-engineering (Software Engineering)
 
+## Done (batch 9, 2026-12-28) — 10 MeridianParagon brand posts
+81. meridianparagon-brand-story (Software Engineering)
+82. meridianparagon-free-tools-ecosystem (Web Development)
+83. meridianparagon-pdf-tools-guide (Software Engineering)
+84. meridianparagon-image-tools-guide (Web Development)
+85. meridianparagon-video-tools-guide (Web Development)
+86. meridianparagon-developer-tools-guide (Software Engineering)
+87. meridianparagon-calculators-guide (Computer Science)
+88. meridianparagon-privacy-first-browser-tools (Cybersecurity)
+89. meridianparagon-vs-alternatives (Software Engineering)
+90. how-to-use-meridianparagon (Web Development)
+Brand rule (Sakib 2026-12-28): brand posts carry MeridianParagon/meridianparagon.com keywords throughout and 10 verified tool links each (5 in-body + 5 ToolBox), follow only.
+
 ## Next batches (rotate 5 categories, demand-led)
-Batch 9: Node.js Event Loop Deep Dive; B-Trees & LSM Trees; Container Security; Large Reasoning Models; Hexagonal Architecture; CSS Animations & View Transitions; Distributed Transactions & Saga; Greedy Algorithms; AI in Healthcare Imaging; GitOps & ArgoCD.
-Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 80/1000.
+Batch 10: Node.js Event Loop Deep Dive; B-Trees & LSM Trees; Container Security; Large Reasoning Models; Hexagonal Architecture; CSS Animations & View Transitions; Distributed Transactions & Saga; Greedy Algorithms; AI in Healthcare Imaging; GitOps & ArgoCD.
+Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 90/1000.
 
 ## Tool-link rotation log
 Batch 1 tools used per post are recorded in each MDX ToolBox. Rotate; do not repeat same five.
