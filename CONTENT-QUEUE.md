@@ -39,9 +39,21 @@ Rules: English, CS/tech only, 1500+ words research-level, local generated cover 
 29. recommendation-systems-explained (Artificial Intelligence)
 30. testing-pyramid-in-practice (Software Engineering)
 
+## Done (batch 4, 2026-12-28) — 10 posts
+31. websockets-real-time-web (Web Development)
+32. graph-algorithms-bfs-dfs-dijkstra (Computer Science)
+33. zero-trust-security (Cybersecurity)
+34. fine-tuning-vs-rag (Artificial Intelligence)
+35. event-driven-architecture (Software Engineering)
+36. http2-http3-explained (Web Development)
+37. cpu-caches-false-sharing (Computer Science)
+38. sql-joins-visualized (Software Engineering)
+39. computer-vision-basics (Artificial Intelligence)
+40. cicd-pipelines-explained (Software Engineering)
+
 ## Next batches (rotate 5 categories, demand-led)
-Batch 4: WebSockets & Real-Time; Graph Algorithms (BFS/DFS/Dijkstra); Zero-Trust Security; Fine-Tuning vs RAG; Event-Driven Architecture; HTTP/2 & HTTP/3; CPU Caches & False Sharing; SQL Joins Visualised; Computer Vision Basics; CI/CD Pipelines.
-Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 30/1000.
+Batch 5: TypeScript Deep Dive; Dynamic Programming Patterns; API Security (OWASP); Diffusion Models; Microservices vs Monolith; Web Performance Core Web Vitals; Concurrency & Race Conditions; NoSQL vs SQL; Speech Recognition; Kubernetes Basics.
+Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 40/1000.
 
 ## Tool-link rotation log
 Batch 1 tools used per post are recorded in each MDX ToolBox. Rotate; do not repeat same five.

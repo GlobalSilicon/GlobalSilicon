@@ -1,0 +1,131 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Event-Driven Architecture: Events, Streams, and Systems That React
+
+Most software begins as a conversation. A client sends a request, a server does some work, and a response comes back. That request-response model is simple, familiar, and entirely adequate for a large class of problems. But it carries an assumption that quietly shapes everything built on top of it: the caller must know who to call, must wait for the answer, and must be present at the moment the work happens. As systems grow — more services, more consumers of the same fact, more work that should happen because something occurred rather than because someone asked — that assumption starts to cost more than it saves.
+
+Event-driven architecture is the alternative posture. Instead of services calling each other directly, they publish facts: an order was placed, a payment was captured, a sensor reading crossed a threshold, a file finished uploading. Other services subscribe to the facts they care about and react in their own time, at their own pace, without the publisher knowing they exist. The result is a system organized around what happened rather than around who needs to be told. Done well, this produces software that is loosely coupled, naturally extensible, and resilient to partial failure. Done carelessly, it produces a distributed mystery where nobody can answer the simple question of why something happened. This article explains the core ideas, the patterns that make event-driven systems work in production, and the failure modes that separate a clean event architecture from an expensive one.
+
+<KeyTakeaways items={["An event is an immutable fact about something that already happened, named in the past tense; a command is a request that something happen, and confusing the two is the most common design error.", "Publishers should not know their consumers: that decoupling is what lets new reactions be added without changing existing services.", "Delivery is at-least-once in practice, so consumers must be idempotent — processing the same event twice must be harmless.", "The outbox pattern solves the dual-write problem by recording events in the same database transaction as the state change they describe.", "Event sourcing stores the event log as the source of truth, which buys auditability and replay at the cost of real operational complexity.", "Ordering, schema evolution, and observability are not afterthoughts; they are the engineering that determines whether an event system stays debuggable."]} />
+
+## Events, commands, and queries: three different speech acts
+
+The vocabulary matters because each kind of message carries different obligations. A query asks for information and changes nothing. A command asks a specific recipient to do something — charge this card, reserve this seat, send this email — and it can be rejected, because the recipient owns the decision. An event, by contrast, announces that something has already happened. It is a statement of fact in the past tense: `OrderPlaced`, `PaymentCaptured`, `UserRegistered`. The publisher is not asking permission and is not directing anyone in particular. Whoever cares, reacts.
+
+This distinction sounds pedantic until it breaks a design. If a service publishes an event called `SendWelcomeEmail`, it has smuggled a command into event clothing: it knows exactly who should act and what they should do, which means adding a second reaction — say, provisioning a trial workspace — requires changing the publisher. If instead it publishes `UserRegistered`, the email service, the provisioning service, and an analytics pipeline can each subscribe independently, and a fourth consumer added next year requires no change to anything that already works. Events describe the world; consumers decide what the description means for them.
+
+A well-formed event carries enough context to be useful without forcing every consumer to call back for details, but not so much that it becomes a copy of the publisher's entire database row. In practice that means a stable event type name, a unique event ID, a timestamp recording when the fact occurred, the ID of the aggregate or entity it concerns, a schema version, and the payload fields that define the fact itself. The CloudEvents specification standardizes exactly this envelope, which is worth adopting even inside a single organization because consistent metadata makes tooling, tracing, and replay dramatically easier.
+
+```json
+{
+  "id": "evt_9f27c1a4-6b3d-4e21-9a55-02d8f4c71b90",
+  "type": "order.placed.v2",
+  "source": "orders-service",
+  "time": "2026-12-28T10:15:30Z",
+  "subject": "order/ord_481516",
+  "data": {
+    "orderId": "ord_481516",
+    "customerId": "cust_90210",
+    "totalCents": 12999,
+    "currency": "USD",
+    "itemCount": 3
+  }
+}
+```
+
+Notice what is absent: no instructions, no recipient, no expectation of a reply. The event is complete as a fact. Everything downstream is a reaction chosen by someone else.
+
+## The moving parts: producers, brokers, and consumers
+
+An event-driven system has three roles. Producers emit events. A broker — Kafka, RabbitMQ, Amazon EventBridge, Google Pub/Sub, NATS, or a managed queue — stores and routes them. Consumers subscribe and react. The broker is where the architectural character is decided, because brokers embody different delivery models.
+
+Queue-based brokers deliver each message to one consumer and delete it once acknowledged; they are excellent for distributing work, where the goal is that a task is done once by somebody. Log-based brokers such as Kafka append events to a durable, ordered log that consumers read at their own offset; the event remains available for other consumer groups and for replay, which makes the log a record of history rather than a transient handoff. Pub/sub services fan each event out to every subscriber, often with filtering rules. None of these is universally correct. Work distribution wants a queue. A fact that many independent systems react to, and may need to re-read later, wants a log. Choosing a queue for a fact means the second consumer to arrive finds the event already gone; choosing a log for a task means managing offsets for work that never needed history.
+
+| Model | Delivery | Retention | Fits |
+| --- | --- | --- | --- |
+| Queue | One consumer per message | Until acknowledged | Task distribution, job processing |
+| Log / stream | Every consumer group reads independently | Configured window, often days to forever | Facts, analytics, replay, event sourcing |
+| Pub/sub fan-out | Every subscriber gets a copy | Usually short | Notifications, integration between systems |
+
+Within a log, partitioning is the scaling mechanism: events are divided across partitions by a key, typically the aggregate ID, and ordering is guaranteed only within a partition. That single sentence contains most of the practical wisdom of stream design. Global ordering across all events is almost never necessary and is ruinously expensive to provide; ordering per entity — all events for one order, one account, one device — is usually exactly what correctness requires, and keying by entity ID delivers it while still allowing parallel consumption across entities.
+
+## Delivery guarantees and the idempotency obligation
+
+Distributed systems offer a short menu of delivery semantics, and honesty about which one you actually have is essential. At-most-once delivery may lose events but never duplicates them. At-least-once delivery never loses events but may deliver duplicates. Exactly-once delivery, end to end across arbitrary systems, is effectively unattainable; what real platforms provide is exactly-once processing within their own boundaries, typically by combining idempotent producers with transactional writes to systems they control. The moment a consumer writes to an external database or calls a third-party API, duplicates become possible again.
+
+The practical consequence is a rule with no exceptions: consumers must be idempotent. Processing the same event twice must produce the same result as processing it once. There are three standard techniques. The first is natural idempotency: design the operation so repetition is harmless, such as setting a status to a value rather than incrementing a counter, or using an upsert keyed by a natural identifier. The second is deduplication: record processed event IDs in the same transaction as the work they trigger, and skip events already seen; the table can be pruned once events age beyond any plausible redelivery window. The third is to make the effect itself conditional, for example by including the event's version or sequence number in an update that only applies if it is newer than what is stored.
+
+```js
+async function handleOrderPlaced(event) {
+  await db.transaction(async (tx) => {
+    const seen = await tx.query(
+      'INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING event_id',
+      [event.id],
+    );
+    if (seen.rowCount === 0) return; // duplicate delivery: already handled
+    await tx.query(
+      'INSERT INTO shipments (order_id, status) VALUES ($1, $2) ON CONFLICT (order_id) DO NOTHING',
+      [event.data.orderId, 'pending'],
+    );
+  });
+}
+```
+
+Acknowledgement timing is the other half of the contract. A consumer should acknowledge an event only after its effects are durably committed; acknowledging first and crashing second converts at-least-once into silent loss. Conversely, committing effects and crashing before the acknowledgement produces a duplicate, which idempotency absorbs. Every design decision in this area is a choice about which failure you prefer, and duplicates are almost always the cheaper failure.
+
+<Callout title="The dual-write problem">
+The most common way event systems lose events is not broker failure. It is a service that updates its database and then publishes an event as two separate operations: crash between them and the state changed but nobody was told, or the event went out for a change that rolled back. Any design with two writes and no atomicity between them will eventually produce both kinds of inconsistency. The outbox pattern, below, exists precisely to close this hole.
+</Callout>
+
+## The outbox pattern and change data capture
+
+The transactional outbox pattern removes the dual write by making event publication part of the database transaction. When a service changes state, it inserts the corresponding event into an outbox table in the same transaction. Either both commit or neither does. A separate relay process then reads unpublished outbox rows, sends them to the broker, and marks them published. If the relay crashes after sending but before marking, the event is sent again — a duplicate, which consumers already tolerate. If it crashes before sending, the row is still there waiting. At no point can state and event disagree.
+
+The relay can poll the outbox table, which is simple and adequate at moderate volume, or use change data capture (CDC) to stream the database's own write-ahead log, which tools such as Debezium provide with low latency and no polling load. CDC can also publish changes from tables directly, without an outbox, but raw row changes make poor events: they expose storage schema as a public contract and say what changed without saying why. The outbox keeps events intentional — designed facts, not leaked internals — while CDC merely becomes the transport that carries them out.
+
+Ordering deserves one more note here. If events for the same aggregate must be published in order, the outbox relay must preserve insertion order per aggregate, and the broker key must route them to the same partition. Sequence numbers per aggregate, assigned inside the transaction, let consumers detect gaps and duplicates even when transport ordering is imperfect.
+
+## Event sourcing: the log as the source of truth
+
+Event sourcing takes the idea to its logical conclusion: instead of storing current state and publishing events about changes, the system stores the events themselves as the primary record, and current state is derived by replaying them. An account balance is not a number in a row; it is the fold of every deposit and withdrawal event ever recorded. This is how double-entry ledgers and version control systems have always worked, applied to application state.
+
+The benefits are substantial. The audit trail is complete by construction, because history is the data. New read models can be built retroactively: a reporting view nobody anticipated can be constructed by replaying events that were recorded before the question was asked. Debugging gains a time machine, since state at any past moment can be reconstructed. And the write model becomes naturally aligned with the domain, because events are the language the business already uses.
+
+The costs are equally real. Queries against current state require projections — materialized views maintained by consuming the event stream — so the system trades simple reads for a fleet of derived stores that must be kept consistent and rebuilt when they change. Long-lived aggregates accumulate long histories, making snapshots necessary so that loading state does not replay a decade of events. Event schemas become permanent commitments: an event written five years ago must still be readable today, through upcasters that translate old shapes into current ones. And mistakes are corrected by appending compensating events, never by editing history, which is correct and occasionally painful. Event sourcing is a powerful tool for domains where history is the product — finance, logistics, compliance-heavy workflows — and an expensive affectation where a row and an audit table would do.
+
+CQRS, command query responsibility segregation, is the frequent companion: writes go through a command model that validates and emits events, reads come from projections shaped for each query. The separation is valuable even without event sourcing, but the two together explain most architectures that advertise both. The price is eventual consistency made visible: a user who just placed an order may briefly not see it in a projection, and the interface must be designed to absorb that rather than pretend it cannot happen.
+
+## Choreography, orchestration, and the saga pattern
+
+When a business process spans several services — place order, reserve stock, capture payment, arrange shipping — event-driven systems coordinate it in one of two styles. In choreography, each service reacts to events and emits its own, with no central conductor: `OrderPlaced` triggers stock reservation, whose `StockReserved` triggers payment, whose `PaymentCaptured` triggers shipping. Choreography keeps services decoupled and is elegant for short flows, but the overall process exists nowhere in the code; it emerges from subscriptions, and reconstructing why an order is stuck means tracing events across every participant.
+
+In orchestration, a coordinator — a saga orchestrator — drives the process explicitly, issuing commands and listening for the resulting events, with a visible state machine for the whole flow. The process becomes inspectable, timeouts and compensations have an obvious home, and the cost is a component that knows about every participant. A saga, in either style, replaces the distributed transaction that does not exist: each step is a local transaction, and failure is handled by compensating actions that semantically undo previous steps — release the reservation, refund the payment — rather than by rollback. Designing those compensations, and deciding which steps are pivot points after which compensation is no longer possible, is the real engineering work of distributed workflows.
+
+A useful rule of thumb: choreograph reactions that are genuinely independent, such as notifications and analytics, and orchestrate processes with a defined outcome, a deadline, and money attached. Systems that choreograph everything eventually reinvent an orchestrator out of dashboards and tribal knowledge.
+
+## Schema evolution: events are forever
+
+An event, once published, is a contract with every current and future consumer, and in a retained log it may be re-read years later. Schema discipline is therefore not bureaucracy; it is what keeps the log readable. The rules that work are conservative. Add fields freely, because consumers that ignore unknown fields are unaffected. Never remove or rename a field, and never change a field's meaning or type in place. When a change is genuinely breaking, publish a new event version alongside the old one and let consumers migrate, or keep the type name and evolve through a schema registry that enforces compatibility rules — backward, forward, or full — at publish time. Registries with formats such as Avro, Protobuf, or JSON Schema turn compatibility from a hope into a check that fails a build.
+
+Naming deserves the same conservatism. Event names should be past-tense facts in the domain's language, stable enough that a new engineer can guess what `InvoiceIssued` means without a wiki. Vague names like `DataUpdated` or `RecordChanged` force consumers to diff payloads and guess intent, which quietly reintroduces the coupling events were meant to remove.
+
+<Callout title="Common trap" tone="orange">
+The fastest way to build a distributed monolith is to publish events that are really remote procedure calls in disguise: one intended consumer, a payload shaped like that consumer's input, and a publisher that breaks when the consumer changes. If removing a consumer requires changing the publisher, the decoupling was never real. Test each event by asking whether a second, unanticipated consumer could use it as-is. If not, it is probably a command wearing a costume.
+</Callout>
+
+## Observability: answering why did this happen
+
+Request-response systems get observability almost for free: a stack trace and a request ID connect cause and effect. Event-driven systems scatter cause and effect across time, services, and retries, so the tooling must be deliberate. Every event should carry a correlation ID that ties it to the originating request or process, and a causation ID naming the event or command that directly caused it; together they reconstruct the chain of reactions after the fact. Structured logging of event IDs on both publish and consume, distributed tracing that propagates context through message headers, and dashboards over consumer lag — how far behind the head of the log each consumer is — are the minimum viable instrumentation. Lag is the vital sign of an event system: a growing lag is a consumer that is slow, stuck, or poisoned by an event it cannot process.
+
+Poison events need a designed answer, not an improvisation. A consumer that crashes on a malformed event will be redelivered that event forever, blocking its partition. The standard defenses are bounded retries with backoff, then a dead-letter queue where the event is parked for inspection and possible replay after a fix, plus alerting that treats dead-letter arrivals as incidents rather than background noise. Schema validation at the broker or consumer boundary, rejecting or quarantining events that do not conform, keeps one bad producer from wedging every consumer downstream.
+
+Testing follows the same logic. Contract tests verify that producers and consumers agree on event shapes without needing a running broker. Consumer tests replay recorded event sequences, including duplicates and out-of-order arrivals, because those are not edge cases but the operating environment. And a staging environment that can replay a slice of production events into a new consumer is worth more than any amount of unit testing, because it exercises the system against history as it actually happened.
+
+## When event-driven is the wrong tool
+
+Event-driven architecture earns its complexity when multiple independent reactions follow from the same fact, when producers and consumers scale or deploy independently, when work can tolerate eventual consistency, or when history itself has value. It is the wrong tool when a caller genuinely needs an immediate, authoritative answer — checking whether a seat is still available before selling it is a query against current state, not a subscription. It is also the wrong tool as a fashion statement for a system small enough to be one deployable with a database, where function calls and transactions provide stronger guarantees for free. The honest comparison is never events versus requests in the abstract; it is which coupling, consistency, and debugging costs a particular boundary can afford. Mature systems use both: synchronous calls where an answer is required now, events where a fact should ripple outward to whoever cares, and a clear-eyed understanding of which is which.
+
+The systems that react well are not the ones with the most events. They are the ones where every event is a meaningful fact, every consumer can safely see it twice, every failure has a designed landing place, and any engineer can trace a surprising outcome back through the chain of facts that caused it. Build those properties in from the first event, and the architecture scales from a handful of services to a platform. Skip them, and the events will still flow — you simply will not be able to explain where they went.
+
+<ToolBox tools={[{name:'JSON Schema Generator', href:'https://meridianparagon.com/json-schema-generator', note:'Draft a schema for an event envelope and payload'}, {name:'UUID Generator', href:'https://meridianparagon.com/uuid-generator', note:'Generate unique event IDs for deduplication'}, {name:'Unix Timestamp Converter', href:'https://meridianparagon.com/unix-timestamp-converter', note:'Convert event timestamps between epoch and human time'}, {name:'Webhook Tester', href:'https://meridianparagon.com/webhook-tester', note:'Inspect event payloads delivered over HTTP webhooks'}, {name:'JSON Formatter', href:'https://meridianparagon.com/json-formatter', note:'Pretty-print event payloads while debugging consumers'}]} />

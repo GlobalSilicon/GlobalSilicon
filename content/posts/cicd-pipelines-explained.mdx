@@ -1,0 +1,106 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# CI/CD Pipelines Explained: Build, Test, Deploy, and Roll Back With Confidence
+
+Every software team eventually faces the same fear: the release. Code that worked on a laptop fails on the server, a merge breaks the build for everyone, a deployment goes wrong at midnight and nobody is sure how to undo it. Continuous integration and continuous delivery — CI/CD — are the engineering answer to that fear. They replace the big, manual, nerve-wracking release with a pipeline: an automated sequence of steps that takes every change from commit to production through building, testing, packaging, and deploying, with checks at each stage and a rehearsed way back when something slips through.
+
+The ideas are older than the tools. Continuous integration was popularized in the early 2000s as a discipline: integrate small changes frequently, build automatically, and run tests on every integration so breakage is found in minutes, while the change that caused it is still small and fresh in memory. Continuous delivery extended the pipeline to production readiness — every change that passes is deployable at the push of a button. Continuous deployment removes the button. This article explains how a pipeline is structured, what belongs in each stage, how artifacts and environments are managed, how deployment strategies limit risk, and how rollback, observability, and security turn a script that ships code into a system a team can trust.
+
+<KeyTakeaways items={["CI means every change is built and tested automatically on integration; small, frequent merges keep failures cheap to find and fix.", "Build once, promote the same artifact through environments — rebuilding per environment means testing something other than what you ship.", "A pipeline is a series of gates: lint, unit tests, integration tests, security scans, and smoke tests each stop bad changes earlier and cheaper.", "Deployment strategies such as blue-green and canary releases limit blast radius, and automated rollback criteria turn incidents into non-events.", "Pipelines are production systems: keep them fast, observable, secure, and versioned in the repository like any other code."]} />
+
+## The three practices: integration, delivery, deployment
+
+The abbreviations cause endless confusion, so it is worth being precise. Continuous integration (CI) is about the front of the pipeline: developers merge to a shared mainline frequently — at least daily — and each merge triggers an automated build and test run. The point is not the tooling but the feedback loop. A broken build is treated as a stop-the-line event, fixed immediately, because every hour it stays broken, more changes pile up behind it and the eventual fix gets harder. Teams that practice CI well keep branches short-lived, ideally hours, not weeks; long-lived feature branches are where merge conflicts and integration surprises breed.
+
+Continuous delivery (CD, first meaning) extends automation through staging to the point where any passing change could be released to production on demand. The release itself may be a manual decision — a product launch date, a regulatory window, a customer communication — but it is a decision, not a project. Continuous deployment (CD, second meaning) removes even that decision: every change that passes all gates goes to production automatically. That is the right goal for many web services and the wrong one for firmware, regulated systems, or anything where a human must approve. The important insight is that the pipeline is the same; only the final gate differs. If deploying requires heroics, the team does not have continuous delivery, whatever the tooling claims.
+
+Underneath all three sits a cultural claim that research on software delivery keeps confirming: small batches are safer than large ones. A change touching ten lines that fails is easy to diagnose and revert. A release containing three months of work that fails is an investigation. Pipelines exist to make small batches economical by removing the manual cost of building, testing, and deploying each one.
+
+## Anatomy of a pipeline
+
+A typical pipeline is a directed graph of stages, each stage a set of jobs that can run in parallel, with later stages depending on earlier ones. The details vary by stack, but the shape is remarkably consistent across teams.
+
+The first stage is usually static checks: formatting, linting, type checking, and compilation. These are the cheapest checks — seconds, no infrastructure — and they catch a surprising share of defects, from unused variables to type mismatches to malformed configuration. Next come unit tests: fast, isolated tests of individual functions and classes, ideally thousands of them running in a couple of minutes, parallelized across machines if needed. Then integration tests, which exercise real boundaries — the service against a real database, a message queue, or the HTTP APIs of its dependencies, often spun up in containers for the duration of the run. End-to-end tests drive the whole system through its user interface or public API; they are the most realistic and the most expensive and flaky, so healthy suites have few of them, aimed at critical journeys like sign-up and checkout. This distribution — many unit tests, fewer integration tests, a handful of end-to-end tests — is the testing pyramid, and pipelines enforce it economically because slow stages delay every merge.
+
+Around the tests sit the other gates. Dependency and container-image vulnerability scanning checks known CVEs. Secret scanning fails the build if a credential is committed. Static application security testing looks for injection flaws and unsafe patterns. License checks matter for commercial products. Performance tests may run on a schedule or on changes to hot paths, comparing latency and throughput against a baseline. None of these gates needs to be perfect; each one is a net that catches a category of problem earlier than production would.
+
+```yaml
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test -- --ci
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-bundle
+          path: dist/
+          retention-days: 14
+```
+
+Two properties make this stage trustworthy. The build must be reproducible: pinned dependency versions via a lockfile, a defined toolchain version, and no dependence on whatever happens to be installed on a developer's machine — the classic "works on my machine" failure is a pipeline design bug, not a developer bug. And the pipeline definition itself lives in the repository, versioned and reviewed like application code, so changes to how software ships go through the same scrutiny as changes to the software.
+
+<Callout title="Fast feedback is a feature">
+A pipeline that takes an hour will be circumvented: developers batch changes, skip local tests, and stop trusting results. Treat pipeline duration as a product metric. Parallelize test suites, cache dependencies and build outputs, split slow checks into later stages, and run the full matrix nightly if you must — but keep the path from push to first meaningful signal under about ten minutes.
+</Callout>
+
+## Artifacts: build once, promote everywhere
+
+The most important rule in delivery engineering is easy to state and often broken: build the artifact once, then promote that identical artifact through every environment. The artifact might be a container image, a jar, a static site bundle, or a binary. It is produced by the CI stage, stamped with an immutable version — a commit SHA, a semantic version, a digest — and stored in an artifact registry. Staging deploys that artifact. Production deploys that artifact. Configuration differs between environments; the code does not.
+
+The alternative, rebuilding from source for each environment, quietly invalidates your testing. A dependency resolves to a newer patch version, a build tool behaves differently, a generated file differs — and the thing you tested in staging is no longer the thing running in production. Immutable artifacts also make rollback trivial in principle: redeploy the previous version, which still exists in the registry, byte for byte. Container images made this model mainstream because an image captures the application plus its runtime and system libraries, eliminating a whole class of environment drift. The same discipline applies without containers: versioned packages, checksums, and a registry are the essentials.
+
+Configuration deserves its own discipline. The twelve-factor approach stores config in environment variables, injected at deploy time, so one artifact serves all environments. Secrets are a special case: they come from a secret manager at runtime, are never baked into images or committed to the repository, and are rotated on a schedule and on suspicion. Database migrations are the other classic complication, because code and schema change together but roll back separately. The safe pattern is expand-and-contract: first deploy a migration that adds the new column or table while old code still works, then deploy code that uses it, and only later remove the old structure. Migrations that break the previous version of the application make rollback impossible exactly when it is needed most.
+
+| Stage | Purpose | Typical duration | Failure means |
+| --- | --- | --- | --- |
+| Lint, typecheck, compile | Catch trivial defects cheaply | Seconds to a minute | Change is not mergeable |
+| Unit tests | Verify logic in isolation | One to five minutes | A behavior regressed |
+| Integration tests | Verify boundaries with real dependencies | Minutes | A contract or query broke |
+| Security and dependency scans | Block known vulnerabilities and leaked secrets | Minutes | Unsafe to ship as-is |
+| Build and publish artifact | Produce the immutable deployable unit | Minutes | Nothing to promote |
+| Deploy to staging, smoke tests | Verify the artifact in a production-like setting | Minutes | Environment or config problem |
+| Production deploy with monitoring | Release with guardrails | Minutes | Roll back automatically |
+
+## Environments and deployment strategies
+
+Most teams run some version of development, staging, and production, sometimes with ephemeral preview environments created per pull request — a genuinely useful practice, since reviewers can click through the actual change instead of imagining it. Staging earns its keep only if it resembles production in the ways that matter: same artifact, same configuration shape, similar data volumes and dependency versions. A staging environment that drifts becomes a place where tests pass and production fails, which is worse than no staging at all because it manufactures false confidence.
+
+How the new version reaches users matters as much as how it was built. The simplest strategy, recreating instances in place, causes downtime and makes rollback a redeploy under pressure. Rolling deployments replace instances gradually, keeping capacity available, but run two versions simultaneously — which means APIs, message formats, and database schema must tolerate both, a constraint that should be designed for rather than discovered. Blue-green deployment keeps two complete environments; traffic switches from blue to green in one move, and switching back is equally fast, at the cost of double infrastructure during the switch. Canary releases send a small percentage of traffic — one percent, then five, then twenty-five — to the new version while automated analysis compares error rates and latency against the baseline, promoting or rolling back based on evidence. Feature flags decouple deployment from release entirely: code ships dark, then is enabled for internal users, a cohort, or everyone, and can be disabled instantly without a deploy. Flags are powerful and accumulate debt; every flag needs an owner and a removal date.
+
+The common thread is limiting blast radius. A defect that reaches one percent of traffic for ten minutes is a graph anomaly. The same defect reaching everyone on a Friday evening is an incident review. Gradual rollout converts deployment from a binary gamble into a controlled experiment, and it only works when paired with observability: structured logs, metrics on error rate and latency per version, distributed tracing, and dashboards someone actually watches during a rollout. Automated rollback criteria — if the canary's error rate exceeds the baseline by a defined margin, revert without waiting for a human — are the mature form of this idea, and they require the discipline to define "healthy" in advance.
+
+<Callout title="Rollback is a feature, rehearse it" tone="orange">
+A rollback procedure that has never been executed is a hypothesis. Practice it: deploy a deliberately bad version to staging, or even a harmless change to production, and roll it back using only the documented steps. Teams discover missing permissions, stale artifacts, and irreversible migrations in rehearsal or in an incident — rehearsal is cheaper. The same applies to database restores and flag kill switches.
+</Callout>
+
+## Branching, triggers, and pipeline hygiene
+
+Pipelines are triggered by events: pushes, pull requests, tags, schedules, and manual dispatch. The branching model determines what those triggers mean. Trunk-based development — everyone merging small changes to main, protected by required checks and code review — fits CI best and is what high-performing teams generally converge on. Release branches still make sense for versioned products, mobile apps, and anything with a support window. What does not work is the combination of long-lived branches and a pipeline that only runs on main, because integration problems are then discovered at the worst possible moment, all at once.
+
+Hygiene details decide whether a pipeline stays trustworthy over years. Flaky tests — tests that pass and fail on the same code — are poison: they train developers to ignore red builds and re-run until green, which eventually lets a real failure through. Quarantine flaky tests immediately, fix or delete them, and track flakiness as a metric. Cache dependencies and build layers, but key caches correctly so a stale cache cannot resurrect old code. Pin third-party actions and base images by digest or version, because the pipeline is a supply chain: a compromised build step can inject code into every artifact, which is why build provenance, signed artifacts, and least-privilege credentials for pipeline jobs have become standard expectations rather than paranoia. Give the pipeline only the permissions each job needs, separate the credentials that can deploy to production from those that run pull-request code, and remember that code from forks is untrusted input.
+
+Cost is part of hygiene too. Pipelines consume compute on every push; a monorepo that rebuilds the world for a documentation change will teach people to avoid pushing. Path filters, affected-project detection, and remote caching keep the economics sane. The goal is a pipeline so fast, reliable, and boring that developers merge small changes all day without thinking about it — at which point the pipeline has done its real job, which is changing how the team works, not merely automating how it ships.
+
+## Measuring whether it works
+
+Delivery performance can be measured, and the widely used DORA metrics capture the essentials: deployment frequency, lead time from commit to production, change failure rate, and time to restore service after a failure. The consistent finding across years of research is that these move together — teams that deploy more frequently also fail less often and recover faster — because frequent small releases force the automation, testing, and observability that make each release safer. Speed and stability are not a trade-off to balance; they are both products of the same engineering discipline. A team that deploys monthly with a 30 percent failure rate will not become safer by deploying quarterly. It will become safer by making deployment so routine, automated, and reversible that doing it daily is unremarkable.
+
+That is the real promise of CI/CD. Not a particular vendor's YAML syntax, not a badge on a repository, but a working style: integrate continuously, keep the mainline releasable, build once and promote the same artifact, release gradually behind flags and canaries, watch the system while it changes, and always know the way back. Build that, and the midnight release stops being a story the team tells with a shudder — it becomes a Tuesday.
+
+<ToolBox tools={[{name:'JSON to YAML', href:'https://meridianparagon.com/json-to-yaml', note:'Convert configuration into pipeline-friendly YAML'}, {name:'YAML to JSON', href:'https://meridianparagon.com/yaml-to-json', note:'Validate workflow and deployment YAML by inspecting it as JSON'}, {name:'Gitignore Generator', href:'https://meridianparagon.com/gitignore-generator', note:'Keep build artifacts and secrets out of version control'}, {name:'Cron Expression Explainer', href:'https://meridianparagon.com/cron-expression-explainer', note:'Decode schedules for nightly builds and maintenance jobs'}, {name:'Code Diff Checker', href:'https://meridianparagon.com/code-diff-checker', note:'Review exactly what changed between two versions before release'}]} />

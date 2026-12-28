@@ -1,0 +1,155 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Graph Algorithms in Practice: BFS, DFS, Dijkstra, and A* Explained
+
+Graphs are the data structure hiding inside an astonishing share of real software. A road network is a graph of intersections and streets. A social network is a graph of people and friendships. A package manager resolves a graph of dependencies, a compiler walks a graph of basic blocks, a recommendation engine traverses a graph of users and items, and a build system schedules tasks along the edges of a directed acyclic graph. Whenever the interesting question is about connection, reachability, or cheapest routes through a web of relationships, you are doing graph theory whether you name it or not.
+
+Four algorithms cover a remarkable fraction of that territory. Breadth-first search explores in widening rings and finds shortest paths when every step costs the same. Depth-first search plunges down one path to its end and is the natural tool for structure: cycles, components, topological order. Dijkstra's algorithm generalizes breadth-first search to weighted edges and remains the backbone of routing. A* adds informed guidance to Dijkstra, steering the search toward the goal and powering everything from game pathfinding to robot motion planning. This article explains how each one works, why it is correct, what it costs, and — most importantly — how to recognize which problem in front of you is secretly one of these four.
+
+<KeyTakeaways items={["Model first: deciding what nodes and edges mean, and whether edges are directed or weighted, matters more than the algorithm choice.", "BFS finds shortest paths in unweighted graphs by exploring in layers; DFS reveals structure such as cycles, components, and topological order.", "Dijkstra's algorithm requires non-negative edge weights; with negative edges you need Bellman-Ford or a rethink of the model.", "A* is Dijkstra plus an admissible heuristic that estimates remaining cost, focusing the search without sacrificing optimality.", "Adjacency lists are the default representation; the priority queue is the engine that makes Dijkstra and A* fast in practice."]} />
+
+## Modeling: nodes, edges, and the decisions that matter
+
+A graph is a set of vertices (nodes) connected by edges. Three modeling questions determine everything downstream. First, are edges directed? A friendship might be mutual, but a follow, a hyperlink, a dependency, and a one-way street are not, and treating a directed graph as undirected invents paths that do not exist. Second, are edges weighted? If every hop costs the same, breadth-first search suffices; the moment edges carry distances, times, prices, or penalties, you need a weighted algorithm. Third, how is the graph stored? An adjacency list — for each node, the list of its neighbors — uses memory proportional to vertices plus edges and makes neighbor iteration fast, which is exactly what all four algorithms do constantly. An adjacency matrix answers "is there an edge from A to B?" in constant time but costs quadratic memory, so it suits only small, dense graphs.
+
+```python
+# Adjacency list for a weighted, undirected graph
+graph = {
+    "A": [("B", 4), ("C", 2)],
+    "B": [("A", 4), ("C", 1), ("D", 5)],
+    "C": [("A", 2), ("B", 1), ("D", 8), ("E", 10)],
+    "D": [("B", 5), ("C", 8), ("E", 2)],
+    "E": [("C", 10), ("D", 2)],
+}
+```
+
+Notice how much modeling freedom hides in that innocent structure. In a routing problem, nodes might be cities and weights driving time. In a word-ladder puzzle, nodes are dictionary words and edges connect words differing by one letter — a graph nobody stores explicitly, generated on the fly by neighbor rules. In a grid-based game, each cell is a node with up to four neighbors. Many "hard" problems become easy the moment they are recognized as shortest paths in an implicit graph, and many bugs come from the opposite error: running a correct algorithm on a graph that does not faithfully represent the problem, with missing edges, duplicated nodes, or weights that do not mean what the algorithm assumes.
+
+## Breadth-first search: exploring in rings
+
+Breadth-first search, BFS, starts at a source node and explores outward in layers: first every node one edge away, then every node two edges away, and so on. The mechanism is a first-in, first-out queue. Mark the source visited and enqueue it; repeatedly dequeue a node, and enqueue each unvisited neighbor, marking it visited at enqueue time. Because nodes are processed in order of increasing distance from the source, the first time BFS reaches any node, it has done so by a path with the fewest possible edges. That single property makes BFS the shortest-path algorithm for unweighted graphs, and the layering makes it the natural tool for questions like "how many hops separate these two people?" or "what is everything within three steps of this account?"
+
+```python
+from collections import deque
+
+def bfs(graph, source):
+    dist = {source: 0}
+    parent = {source: None}
+    queue = deque([source])
+    while queue:
+        node = queue.popleft()
+        for neighbor in graph[node]:
+            if neighbor not in dist:
+                dist[neighbor] = dist[node] + 1
+                parent[neighbor] = node
+                queue.append(neighbor)
+    return dist, parent
+```
+
+Two implementation details carry most of the correctness. Marking visited when a node is enqueued, rather than when it is dequeued, prevents the same node from being queued many times through different parents — a small change that is the difference between linear time and a blow-up on dense graphs. And recording a parent pointer for each node lets you reconstruct an actual shortest path by walking backwards from the target, rather than merely knowing its length. BFS runs in time proportional to vertices plus edges, O(V + E), because each node enters the queue once and each edge is examined a constant number of times. Its memory cost is the queue plus the visited set, which on huge graphs is often the binding constraint; bidirectional BFS, searching from both ends and meeting in the middle, can cut that frontier dramatically when a specific target is known.
+
+BFS also generalizes in a direction worth knowing: 0-1 BFS handles edges weighted only zero or one using a double-ended queue, pushing zero-cost neighbors to the front and one-cost neighbors to the back. It is a first hint of a pattern that runs through this whole family — the data structure holding the frontier is what distinguishes the algorithms. A queue gives BFS, a stack gives DFS, and a priority queue gives Dijkstra.
+
+## Depth-first search: plunging, backtracking, and structure
+
+Depth-first search, DFS, makes the opposite choice: follow one path as far as it goes, then backtrack and try the next branch. It can be written recursively, where the call stack remembers where to resume, or iteratively with an explicit stack. DFS does not find shortest paths — the first route it discovers to a target may be a long detour — but it is unmatched at revealing structure. Because it finishes entire subtrees before moving on, the order in which nodes are entered and exited encodes deep information about the graph.
+
+That entry-and-exit bookkeeping is the key to DFS's classic applications. A node encountered again while it is still on the current recursion stack signals a cycle in a directed graph. Recording nodes in the order they finish, then reversing that order, yields a topological sort — a valid execution order for dependencies — provided the graph is acyclic. Running DFS from every unvisited node enumerates connected components. More advanced variants compute strongly connected components, bridges, and articulation points, all from timestamps and low-link values gathered in one traversal. If BFS answers "how far?", DFS answers "what is the shape of this thing?"
+
+```python
+def dfs(graph, node, visited, order):
+    visited.add(node)
+    for neighbor in graph[node]:
+        if neighbor not in visited:
+            dfs(graph, neighbor, visited, order)
+    order.append(node)  # finish time: after all descendants
+
+# Topological order = reversed finish order (DAG only)
+visited, order = set(), []
+for node in graph:
+    if node not in visited:
+        dfs(graph, node, visited, order)
+topo = list(reversed(order))
+```
+
+The practical hazards are recursion depth and state coloring. A path graph of a million nodes will overflow a typical call stack, so production code often converts DFS to an explicit stack with explicit entry and exit events. And cycle detection in directed graphs needs three states — unvisited, in progress, finished — because meeting a finished node is harmless cross-traffic, while meeting an in-progress node is a genuine back edge forming a cycle. Collapsing those states into a single visited flag is one of the most common graph bugs in interviews and in production alike. Like BFS, DFS costs O(V + E) time; the art is entirely in what you record along the way.
+
+| Algorithm | Frontier structure | Edge weights | Finds | Time |
+| --- | --- | --- | --- | --- |
+| BFS | Queue (FIFO) | Unweighted (all equal) | Fewest-hop paths, layers | O(V + E) |
+| DFS | Stack / recursion | Ignored | Cycles, components, topological order | O(V + E) |
+| Dijkstra | Priority queue by distance | Non-negative | Cheapest paths from a source | O((V + E) log V) |
+| A* | Priority queue by distance + heuristic | Non-negative | Cheapest path to one goal | O((V + E) log V), usually far fewer nodes |
+
+## Dijkstra's algorithm: BFS grows up
+
+Real routes have unequal costs: one road is a motorway, another is a mountain pass. Dijkstra's algorithm, published by Edsger Dijkstra in 1959, handles non-negative weights by generalizing the BFS idea. Instead of expanding nodes in order of hop count, it always expands the unvisited node with the smallest known total distance from the source, using a priority queue. When a node is pulled from the queue with the smallest tentative distance, that distance is final — no alternative route could beat it, because any other path would have to leave the settled region through a node whose distance is already at least as large, and edge weights cannot be negative to claw the difference back. That invariant, settled nodes stay settled, is the whole proof in one sentence, and it is also why negative edges break the algorithm: a later negative edge could undercut a distance already declared final.
+
+```python
+import heapq
+
+def dijkstra(graph, source):
+    dist = {source: 0}
+    parent = {source: None}
+    pq = [(0, source)]
+    while pq:
+        d, node = heapq.heappop(pq)
+        if d > dist.get(node, float("inf")):
+            continue  # stale queue entry; a better path already won
+        for neighbor, weight in graph[node]:
+            nd = d + weight
+            if nd < dist.get(neighbor, float("inf")):
+                dist[neighbor] = nd
+                parent[neighbor] = node
+                heapq.heappush(pq, (nd, neighbor))
+    return dist, parent
+```
+
+The step inside the loop — if going through this node improves a neighbor's best known distance, update it — is called relaxation, and it is the heartbeat of nearly every shortest-path algorithm. The implementation above uses lazy deletion: instead of decreasing a key inside the heap, it pushes a fresh entry and ignores stale ones when they surface, which is simpler and fast enough in practice. With a binary heap the running time is O((V + E) log V); with a Fibonacci heap the theoretical bound improves, though constants usually favor the binary heap outside textbooks. Dijkstra computes cheapest paths from one source to everywhere, which is exactly right for questions like "travel times from this depot to all customers," and slightly wasteful when only one destination matters — the gap A* exists to close.
+
+When weights can be negative — currency arbitrage loops, potentials in physics, some scheduling formulations — Bellman-Ford relaxes every edge repeatedly, V minus one rounds, in O(V · E) time, and can detect negative cycles that make shortest paths undefined. Knowing this boundary matters: reaching for Dijkstra on a graph with negative edges does not produce an error, it produces a confidently wrong answer, the most expensive kind.
+
+<Callout title="The settled-node invariant">
+Every algorithm in this family is a strategy for choosing which frontier node to expand next. BFS chooses by hop count, Dijkstra by known cost from the source, A* by known cost plus estimated cost to the goal. If you understand why Dijkstra's choice makes distances final when popped, you understand all three — and you can predict exactly which assumption, if violated, breaks each one.
+</Callout>
+
+## A*: Dijkstra with a sense of direction
+
+Dijkstra explores impartially in all directions, which is thorough and, for a single destination, often wasteful: it may settle thousands of nodes behind you that no optimal route would ever visit. A*, introduced in 1968 for robot navigation, fixes this by ranking the frontier not by cost-so-far alone, but by cost-so-far plus a heuristic estimate of cost-to-go, conventionally written f(n) = g(n) + h(n). Nodes that look like progress toward the goal are expanded first, and the search beelines instead of blooming.
+
+The guarantee depends on the heuristic's honesty. If h(n) never overestimates the true remaining cost — the admissibility condition — A* still returns an optimal path, merely finding it sooner. On a grid, straight-line Euclidean distance or Manhattan distance (for four-directional movement) are classic admissible heuristics; on road networks, great-circle distance divided by maximum speed works. If the heuristic is also consistent, meaning it obeys the triangle inequality along every edge, no node ever needs re-expanding. Deliberately inflating the heuristic — weighted A* — trades optimality for speed in a controlled way, a bargain games and robotics make constantly: a path within a few percent of optimal, found ten times faster, is usually the right product decision.
+
+```python
+import heapq
+
+def a_star(graph, start, goal, heuristic):
+    g = {start: 0}
+    parent = {start: None}
+    pq = [(heuristic(start, goal), 0, start)]
+    while pq:
+        _, gc, node = heapq.heappop(pq)
+        if node == goal:
+            return gc, parent
+        if gc > g.get(node, float("inf")):
+            continue
+        for neighbor, weight in graph[node]:
+            ng = gc + weight
+            if ng < g.get(neighbor, float("inf")):
+                g[neighbor] = ng
+                parent[neighbor] = node
+                heapq.heappush(pq, (ng + heuristic(neighbor, goal), ng, neighbor))
+    return float("inf"), parent
+```
+
+Note that Dijkstra is literally A* with a heuristic of zero, and greedy best-first search is A* ignoring cost-so-far — fast but not optimal. The family is one algorithm with a dial, and the dial is how much you trust your estimate of the future. Modern routing engines push this much further with precomputation — contraction hierarchies and hub labeling answer continental road queries in milliseconds — but they all stand on the relaxation idea Dijkstra introduced.
+
+## Choosing and using them well in practice
+
+Recognition is the real skill. "Fewest steps, moves, or hops" signals BFS. "Order these tasks so dependencies come first," "detect a cycle," or "find the groups" signals DFS. "Cheapest, fastest, or shortest route with varying costs" signals Dijkstra, and adding "to this specific destination, on a map or grid" signals A*. Just as valuable is noticing when the graph is implicit: states of a puzzle, configurations of a system, positions in a game — if you can enumerate neighbors of a state, you have a graph, and the whole toolbox applies even though no adjacency list exists anywhere.
+
+A few engineering habits separate correct from merely plausible. Reconstruct paths with parent pointers rather than storing whole paths per node. Decide early how unreachable nodes are represented, because infinity leaking into arithmetic produces subtle nonsense. Test on the degenerate graphs — empty, single node, disconnected, self-loops, parallel edges — where assumptions go to die. And measure before optimizing: for most application graphs, a clean adjacency list with a binary heap is orders of magnitude inside the budget, and the modeling decisions, not the algorithm, are where the remaining risk lives.
+
+Graphs endure as a way of thinking because so much of the world is relationships with costs. BFS teaches you to think in layers, DFS in structure, Dijkstra in the discipline of settling what is provably final, and A* in the value of a good estimate honestly used. Master those four, and a surprising share of apparently unrelated problems will start introducing themselves as old friends.
+
+<ToolBox tools={[{name:'CSV to JSON', href:'https://meridianparagon.com/csv-to-json', note:'Turn edge-list spreadsheets into JSON adjacency data you can load directly'}, {name:'Scientific Calculator', href:'https://meridianparagon.com/scientific-calculator', note:'Compute Euclidean and Manhattan heuristic values for A* by hand'}, {name:'Random Number Generator', href:'https://meridianparagon.com/random-number-generator', note:'Generate random edge weights to stress-test your implementations'}, {name:'Number Base Converter', href:'https://meridianparagon.com/number-base-converter', note:'Convert node IDs and bitmasks when encoding visited sets'}, {name:'Data Size Converter', href:'https://meridianparagon.com/data-size-converter', note:'Estimate memory for adjacency lists versus matrices at your graph size'}]} />

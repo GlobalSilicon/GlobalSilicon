@@ -1,0 +1,117 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Computer Vision Basics: From Pixels and Convolutions to Detection and Segmentation
+
+Computer vision is the discipline of teaching machines to extract meaning from images and video: recognizing a face, counting products on a shelf, guiding a robot arm, reading a license plate, or deciding whether a medical scan contains something a clinician should examine. It is one of the most visible branches of artificial intelligence, and also one of the easiest to misunderstand. A vision model does not "see" the way a person does. It receives a grid of numbers, transforms those numbers through layers of arithmetic, and produces numbers back — a class label, a set of boxes, a mask — that we interpret as perception. Understanding that pipeline, from raw pixels to final predictions, is what separates engineers who can debug a failing model from those who can only swap architectures and hope.
+
+This article builds the subject from the ground up. We start with what an image actually is to a computer, then look at the classical operations — filtering, edges, features — that defined the field for decades and still matter inside modern systems. We then explain convolution, the operation at the heart of convolutional neural networks, and how stacking convolutions turns pixels into concepts. Finally we walk through the main task families — classification, detection, segmentation, and tracking — how each is evaluated, where the data comes from, and what goes wrong in production when lighting changes, cameras move, or the world refuses to match the training set.
+
+<KeyTakeaways items={["An image is a tensor of numbers — height by width by channels — and every vision algorithm is arithmetic on that grid.", "Convolution applies a small learned filter across the image, detecting the same pattern everywhere; stacking layers builds edges into textures, parts, and objects.", "Classification answers what, detection answers what and where with boxes, and segmentation answers what at every pixel.", "Data quality, labeling consistency, and the gap between training and deployment conditions usually matter more than architecture choice.", "Evaluate with the metric that matches the task — accuracy, mean average precision, or intersection over union — and always inspect failures by eye."]} />
+
+## What an image is to a computer
+
+To a camera sensor, an image begins as light falling on a grid of photosites. To software, the result is a three-dimensional array: height rows, width columns, and channels. A typical color image has three channels — red, green, and blue — and each value is usually an 8-bit integer from 0 to 255. A 1920 by 1080 photograph is therefore 1920 × 1080 × 3, or about 6.2 million numbers. A grayscale image has one channel. Depth cameras add a channel of distances, thermal cameras a channel of temperatures, and satellite instruments may record a dozen spectral bands. The representation is always the same idea: a regular grid where each cell holds measurements, and neighboring cells are physically adjacent in the scene.
+
+That adjacency is the fundamental fact vision algorithms exploit. Unlike a row in a database, where column order is arbitrary, pixels have spatial structure: an edge is a sharp change between neighbors, a texture is a repeating local pattern, and an object is a coherent region. Almost every technique in this article — filtering, convolution, attention over patches — is a way of using local spatial structure while gradually combining information over larger and larger regions, until a decision can be made about the whole scene.
+
+Before any learning happens, images are usually preprocessed. Pixel values are scaled from 0–255 into a range such as 0–1 or standardized using the mean and standard deviation of the training set, so that optimization behaves well. Images are resized or cropped to the fixed input size a model expects, which raises an immediate practical question: resizing distorts aspect ratio, cropping can cut off the object, and letterboxing pads with borders the model must learn to ignore. Color order matters too — some libraries load images as RGB and others as BGR, and silently swapping red and blue is a classic bug that degrades a trained model in ways that look mysterious until someone visualizes the input. The first debugging step for any vision system is embarrassingly simple: save the exact tensor the model receives, convert it back to an image, and look at it.
+
+| Representation | Shape example | What the values mean |
+| --- | --- | --- |
+| Grayscale image | 224 × 224 × 1 | Brightness at each pixel |
+| Color image | 224 × 224 × 3 | Red, green, and blue intensity |
+| Depth map | 480 × 640 × 1 | Distance from camera per pixel |
+| Feature map | 56 × 56 × 64 | 64 learned pattern responses per location |
+| Segmentation mask | 512 × 512 × 1 | A class label for every pixel |
+
+## Classical vision: filtering, edges, and features
+
+Long before deep learning, computer vision was built from hand-designed operations, and those operations still run inside cameras, preprocessing pipelines, and robotics stacks. The basic tool is filtering: sliding a small kernel of weights across the image and computing a weighted sum at each position. A kernel of all positive weights blurs, averaging neighbors to suppress noise. A kernel with positive and negative weights detects change — the Sobel operators, for example, estimate horizontal and vertical gradients, producing an edge map that highlights boundaries between regions. Gaussian blur followed by gradient computation and non-maximum suppression gives the Canny edge detector, still a standard way to find contours.
+
+On top of edges, classical methods built features: distinctive local patterns that could be found again in another image of the same scene. Corner detectors find points where intensity changes in two directions. Descriptors such as SIFT and ORB summarize the patch around such a point into a vector designed to survive changes in scale, rotation, and lighting. Matching descriptors between two images lets software stitch panoramas, track a known object, or estimate camera motion. These methods are interpretable, need no training data, and run on modest hardware — which is why they persist in industrial inspection, barcode reading, document scanning, and augmented reality, even in an era dominated by neural networks.
+
+The limitation of the classical approach was semantic: hand-designed features capture corners and gradients, not concepts like "dog" or "defective weld." For two decades, researchers engineered ever more elaborate feature pipelines for recognition, and progress was slow. The breakthrough was to let the features be learned from data instead of designed — which is exactly what a convolutional neural network does, using the same sliding-kernel operation as classical filtering, except the kernel weights are parameters trained by gradient descent.
+
+<Callout title="The old tools are not obsolete">
+Blur, thresholding, morphological operations, template matching, and contour analysis solve a large share of real industrial vision problems with no training data, deterministic behavior, and easy validation. Reaching for a neural network when a threshold on a well-lit conveyor belt would do adds data collection, labeling, and drift monitoring for no benefit. Choose the simplest method that meets the requirement.
+</Callout>
+
+## Convolution: the operation that learns to see
+
+A convolution layer applies many small filters — commonly 3 × 3 — across the input. Each filter slides over every position, computing a dot product between its weights and the patch beneath it, producing one output value per position. The result for one filter is a feature map: a grid showing where that filter's pattern occurs in the image. A filter that happens to encode a vertical edge will light up along vertical boundaries; a filter encoding a particular color contrast will respond wherever that contrast appears. Because the same weights are reused at every position, the layer has few parameters, and a pattern learned in one corner of the image is automatically recognized everywhere else. This property, translation equivariance, is the key inductive bias that makes convolutional networks so much more data-efficient for images than fully connected networks, which would have to learn every pattern separately at every location.
+
+Several knobs control the geometry. Stride is how far the filter jumps between positions; a stride of two halves the output resolution. Padding adds a border, usually of zeros, so filters can center on edge pixels and the output size can be preserved. Pooling layers, traditionally max pooling, downsample feature maps by keeping the strongest response in each small window, trading spatial precision for robustness and a larger field of view. Modern architectures often replace pooling with strided convolutions, but the purpose is identical: progressively shrink the spatial grid while increasing the number of channels, so later layers describe larger regions with richer features.
+
+The receptive field of a unit — the region of the original image that can influence it — grows with depth. In the first layer, a unit sees a 3 × 3 patch. A few layers in, it effectively sees tens of pixels across; deep in the network, hundreds. This is how hierarchy emerges. Visualizations of trained networks consistently show early filters resembling edge and color detectors, middle layers responding to textures, corners, and repeated motifs, and late layers responding to object parts and whole objects. Nobody programmed that progression; it is what gradient descent discovers when the task requires distinguishing, say, a thousand object categories. It also explains transfer learning: early and middle features are generic visual vocabulary, so a network pretrained on a large dataset can be fine-tuned for a new task with far less data than training from scratch.
+
+```python
+import torch
+import torch.nn as nn
+
+class SmallVisionNet(nn.Module):
+    def __init__(self, num_classes=10):
+        super().__init__()
+        self.features = nn.Sequential(
+            nn.Conv2d(3, 32, kernel_size=3, padding=1),   # edges, colors
+            nn.BatchNorm2d(32),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(2),                              # 224 -> 112
+            nn.Conv2d(32, 64, kernel_size=3, padding=1),  # textures, parts
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(2),                              # 112 -> 56
+            nn.Conv2d(64, 128, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.AdaptiveAvgPool2d(1),                      # collapse space
+        )
+        self.classifier = nn.Linear(128, num_classes)
+
+    def forward(self, x):
+        x = self.features(x)
+        x = x.flatten(1)
+        return self.classifier(x)
+```
+
+Two companion ideas complete the modern picture. Residual connections, introduced by ResNet, let layers learn a correction to their input rather than a full transformation, which made networks with a hundred or more layers trainable and remains a default building block. And vision transformers take a different route entirely: they cut the image into patches, embed each patch as a token, and let self-attention decide which patches should exchange information. Transformers lack convolution's built-in spatial bias, so they tend to need more data or pretraining, but at scale they match or exceed convolutional networks and unify vision with the architectures used for language. In practice, both families are production tools, and hybrid designs borrow from each.
+
+## The main tasks: classification, detection, segmentation
+
+Vision tasks differ mainly in how much spatial detail the answer must contain. Classification assigns one label to the whole image — or a probability distribution over labels — and is the right formulation when each image contains one main subject: a scanned document type, a plant disease, a product category. Multi-label classification allows several tags at once, which suits scenes. Classification is evaluated with accuracy and, when classes are imbalanced, with precision, recall, and confusion matrices that show which categories get mistaken for each other.
+
+Object detection asks what is present and where, returning a bounding box and a class for each instance: three cars, two pedestrians, one traffic light. Architecturally, detectors split into two families. Two-stage detectors, in the lineage of Faster R-CNN, first propose candidate regions and then classify and refine each one; they are accurate but heavier. One-stage detectors, such as the YOLO and SSD families, predict boxes and classes in a single pass over a grid, trading a little accuracy for speed that suits real-time video. Both families must solve assignment — which prediction is responsible for which true object — and both finish with non-maximum suppression, which removes duplicate boxes for the same object by keeping the most confident one and discarding overlaps. Detection quality is measured with mean average precision, which rewards finding objects, labeling them correctly, and placing boxes tightly, across a range of overlap thresholds.
+
+Segmentation goes to the pixel level. Semantic segmentation labels every pixel with a class — road, sky, building, person — without distinguishing individual instances; it is the output a self-driving stack or a satellite land-cover map wants. Instance segmentation separates individuals as well, giving each detected object its own mask, which matters for counting, measuring, or grasping. Panoptic segmentation unifies the two. The standard architecture pattern is an encoder that downsamples into rich features followed by a decoder that upsamples back to full resolution, with skip connections carrying fine spatial detail across, as in U-Net — originally designed for biomedical images and still a workhorse wherever precise boundaries matter. Segmentation is scored with intersection over union: the overlap between predicted and true regions divided by their union, averaged over classes.
+
+| Task | Output | Typical use | Main metric |
+| --- | --- | --- | --- |
+| Classification | One label per image | Document type, disease, product category | Accuracy, F1 |
+| Detection | Boxes with labels | Traffic, retail shelves, defect spotting | Mean average precision |
+| Semantic segmentation | Class per pixel | Road scenes, land cover, medical regions | Mean intersection over union |
+| Instance segmentation | Mask per object | Counting, measurement, robotics grasping | Mask average precision |
+| Pose estimation | Keypoints per person or object | Sports analysis, ergonomics, AR | Keypoint similarity scores |
+| Tracking | Identities over time | Video analytics, traffic flow | Identity-aware tracking scores |
+
+Beyond these, a ring of related tasks fills out the field: pose estimation finds body joints or object keypoints; optical flow estimates per-pixel motion between frames; depth estimation predicts distance from a single image; image retrieval and face recognition embed images into vectors where distance means similarity; and optical character recognition turns pictures of text into characters, usually by combining detection of text regions with sequence recognition. Video adds time as a dimension, and tracking links detections across frames into persistent identities — deceptively hard when objects occlude each other, leave and re-enter, or look alike.
+
+## Data: where vision systems are really made
+
+Every learned vision system is, in large part, a compressed copy of its dataset. Public datasets — ImageNet for classification, COCO for detection and segmentation, Cityscapes for street scenes — made modern progress possible and remain the standard pretraining sources. But a model deployed on your cameras, your lighting, your products, and your population needs data from that distribution. The gap between training conditions and deployment conditions, called domain shift, is the single most common cause of production failure: a model trained on bright, centered, high-resolution photos meets a dim warehouse, a wide-angle lens, motion blur, and objects half out of frame.
+
+Closing that gap is mostly data work. Collect images from the actual deployment environment, including the boring and the difficult cases, not just clean examples. Label consistently, with written guidelines for ambiguous cases — where exactly a box edge goes, whether a partially visible object counts — because inconsistent labels teach the model that the boundary is arbitrary. Split data so that near-duplicate frames from the same video or the same physical object never appear in both training and test sets; leakage of that kind produces flattering metrics and disappointing deployments. Use augmentation — flips, crops, color jitter, simulated blur and noise — to teach invariance to variations that should not change the answer, while being careful not to augment away the signal: flipping a medical image may be fine, flipping text is not.
+
+<Callout title="Look at your failures" tone="orange">
+Aggregate metrics hide structure. A detection model at 0.82 mean average precision might be near-perfect in daylight and blind at dusk, or excellent on large objects and useless on small ones. Sort false positives and false negatives, view them as images, and group them by condition. Most real improvements come from what that inspection reveals — a labeling inconsistency, a missing condition in the data, a preprocessing bug — not from a newer architecture.
+</Callout>
+
+Class imbalance deserves special mention because it is the norm: defects are rare, fraud is rare, the dangerous case is rare. A classifier that always predicts "normal" can score 99 percent accuracy while being worthless. The remedies are to measure per-class precision and recall, to weight the loss or resample so rare classes matter during training, to set decision thresholds based on the relative cost of misses and false alarms, and to keep a test set whose composition reflects deployment rather than convenience. The threshold question is a product decision, not a modeling detail: a smoke detector and a photo-tagging feature should make opposite errors.
+
+## From model to system: deployment realities
+
+A trained model is one component in a system that includes cameras, optics, lighting, compute, and people acting on predictions. Latency budgets shape architecture choice: a model that takes 200 milliseconds per frame cannot process 30-frame-per-second video without dropping frames or batching, and on an edge device the constraints are power and memory as much as speed. Quantization to 8-bit integers, pruning, and distillation into smaller networks are standard ways to fit models onto phones, cameras, and embedded boards, usually with small accuracy costs that must be measured, not assumed. Input resolution is a powerful lever too — halving each dimension quarters the compute, but small objects may vanish, which is why detection systems often run at higher resolutions than classification systems.
+
+Robustness and monitoring close the loop. Cameras get bumped, lenses get dirty, seasons change the light, a supplier changes packaging. Production vision systems therefore log inputs and predictions, sample them for human review, track confidence distributions and class frequencies for drift, and keep a labeled regression set that every model update must pass. Privacy and consent are design constraints, not afterthoughts, whenever people are in frame: minimize what is captured and retained, process on-device where feasible, and be clear about what is being inferred. Adversarial examples — inputs crafted to fool a model while looking unchanged to a person — matter most where an attacker benefits from fooling the system, and they are a reminder that high benchmark accuracy is not the same as understanding.
+
+None of this diminishes the achievement. In fifteen years, vision went from hand-tuned features that could barely recognize objects to systems that segment street scenes in real time and read handwriting better than most people. The path in is the same for every practitioner: understand the pixel grid, learn what convolution computes and why hierarchy emerges, pick the task formulation that matches the question, invest in representative data, evaluate honestly, and inspect failures with your own eyes. Do those things and the field's rapid churn of architectures becomes manageable, because the fundamentals underneath them change slowly.
+
+<ToolBox tools={[{name:'Image Compressor', href:'https://meridianparagon.com/image-compressor', note:'Shrink image files before uploading datasets or serving previews'}, {name:'Color Picker', href:'https://meridianparagon.com/color-picker', note:'Inspect pixel colors and channel values while debugging inputs'}, {name:'Base64 Encoder', href:'https://meridianparagon.com/base64-encoder', note:'Encode images for API requests that accept inline data'}, {name:'CSV to JSON', href:'https://meridianparagon.com/csv-to-json', note:'Convert annotation spreadsheets into structured training metadata'}, {name:'Data Size Converter', href:'https://meridianparagon.com/data-size-converter', note:'Estimate storage for image datasets and video archives'}]} />

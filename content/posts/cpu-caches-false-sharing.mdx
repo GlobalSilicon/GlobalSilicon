@@ -1,0 +1,115 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# CPU Caches and False Sharing: Why Memory Layout Decides Performance
+
+Two programs can run exactly the same algorithm, touch exactly the same number of bytes, and differ in speed by a factor of ten. The difference is rarely the instruction count. It is where the data sits, how it is arranged, and how often the processor has to stop and wait for memory. Modern CPUs execute billions of simple operations per second, but a trip to main memory takes on the order of a hundred nanoseconds — long enough for a core to have executed hundreds of instructions had the data been close at hand. The entire memory hierarchy exists to hide that gap, and whether it succeeds depends less on your code's logic than on your data's layout.
+
+Nowhere is this clearer than in false sharing, a performance bug in which threads that never touch the same variable still slow each other down dramatically, purely because their variables happen to live next to each other in memory. Nothing is wrong in the source code. No lock is contended, no race exists, and a profiler may point at innocent-looking lines. The problem is physical: the hardware moves memory between cores in fixed-size blocks, and two hot variables sharing one block force the cores into a constant tug-of-war. This article explains how CPU caches work, why cache lines are the unit that matters, how false sharing arises, how to detect it, and how to design data layouts that keep cores out of each other's way.
+
+<KeyTakeaways items={["CPUs do not fetch individual variables from memory; they fetch cache lines, typically 64 bytes at a time, so neighboring data is always dragged along.", "Locality is performance: data reused soon (temporal locality) and data stored contiguously (spatial locality) stays in fast cache levels.", "Cache coherence protocols such as MESI guarantee every core sees a consistent view, but a write to a shared line forces other cores to invalidate their copies.", "False sharing happens when different threads write different variables that share one cache line; the line ping-pongs between cores and throughput collapses.", "Padding, alignment, per-thread accumulation, and structure-of-arrays layouts are the standard fixes — applied after measuring, not by superstition."]} />
+
+## The memory hierarchy: fast is small, big is slow
+
+A modern processor core sits at the top of a pyramid. Closest are the registers, a few dozen values the core manipulates directly. Below them is the L1 cache, typically 32 to 64 kilobytes per core, split into instruction and data halves, with access latency around four cycles. Next is L2, a few hundred kilobytes to a couple of megabytes per core, at roughly a dozen cycles. Then a shared L3, often tens of megabytes across all cores, at perhaps forty cycles. Below that lies main memory, gigabytes of DRAM, at two hundred cycles or more, and beyond that storage, which is slower still by orders of magnitude.
+
+| Level | Typical size | Typical latency | Shared by |
+| --- | --- | --- | --- |
+| Registers | Dozens of values | 0 cycles | One core |
+| L1 cache | 32–64 KB | ~4 cycles | One core |
+| L2 cache | 256 KB–2 MB | ~12–14 cycles | One core |
+| L3 cache | 8–64 MB | ~40 cycles | All cores |
+| Main memory (DRAM) | Gigabytes | ~200+ cycles | Whole system |
+
+These numbers vary by architecture, but the shape is universal: each level is much larger and much slower than the one above. Caches work because programs exhibit locality. Temporal locality means data used once is likely to be used again soon — loop variables, the top of a stack, a hot object. Spatial locality means data near recently used data is likely to be used next — the next element of an array, the next field of a struct. Hardware exploits both by keeping copies of recently touched memory in cache and by fetching memory in chunks larger than the single value requested.
+
+That chunk is the cache line, almost universally 64 bytes on current x86 and ARM processors. When your code reads one eight-byte integer that is not cached, the CPU fetches the entire aligned 64-byte line containing it. The other 56 bytes arrive for free, which is wonderful if you are about to use them and wasteful if you are not. Every performance conversation about memory layout is, at bottom, a conversation about what shares a cache line with what, and in what order lines are visited.
+
+## How a cache decides what to keep
+
+Each cache is divided into sets, and each memory address maps to exactly one set based on some of its bits. Within a set there are several slots, called ways; an eight-way cache can hold eight different lines that map to the same set, evicting the least recently used when a ninth arrives. This set-associative design is a compromise between a fully associative cache, which could place any line anywhere but would be slow and power-hungry to search, and a direct-mapped cache, which is simple but suffers conflict misses when two hot addresses map to the same slot.
+
+Misses come in flavors worth distinguishing. A compulsory miss happens the first time data is touched; no cache could have helped. A capacity miss happens when the working set simply does not fit. A conflict miss happens when data would fit in total but maps awkwardly onto the same sets. Good layout reduces all three: compact structures shrink the working set, sequential access turns compulsory misses into prefetchable streams, and avoiding power-of-two strides prevents many addresses from colliding in the same set — a classic trap when traversing a two-dimensional array column by column with a row length that is an exact power of two.
+
+Hardware prefetchers deserve a mention because they reward predictable access. When the CPU notices you reading lines in a steady stride, it begins fetching ahead of you, so by the time your code asks for the next line it is already in L1 or L2. Sequential array scans therefore run close to memory bandwidth, while pointer-chasing through a linked list defeats the prefetcher completely: each node's address is known only after the previous node loads, so every step pays full latency. This is why a simple array so often beats an elegant linked structure in practice, even when the linked structure has better asymptotic complexity for insertions. Big-O counts operations; the hardware counts cache misses, and the second count frequently wins.
+
+<Callout title="The 64-byte rule of thumb">
+Whenever you reason about performance, translate your data structures into cache lines. Ask: how many lines does one operation touch, how many of the bytes in those lines are actually used, and which other threads write to those same lines? Those three answers predict performance better than instruction counts in most memory-bound code.
+</Callout>
+
+## Coherence: keeping many copies honest
+
+Each core has its own L1 and L2, so the same memory location can exist in several caches at once. If one core writes to it, the others must not keep reading a stale copy. Cache coherence protocols solve this, most famously the MESI family of protocols, named for the four states a line can be in within a given cache. A line is Modified when this core has written it and memory is out of date; Exclusive when only this core holds it and it matches memory; Shared when several cores hold read-only copies; and Invalid when the copy is useless and must be refetched.
+
+The crucial rule is that a core may write to a line only when it holds that line in Modified or Exclusive state — in effect, only when it owns the line outright. If another core holds a Shared copy, the writer must first broadcast an invalidation, forcing the other copies to Invalid, and wait for acknowledgment. Reads are cheap and can be shared freely; writes are exclusive and disruptive. This asymmetry is the root of false sharing. The coherence machinery operates on whole cache lines, because lines are the unit of transfer. It has no idea that your program considers the two variables in that line to be unrelated.
+
+## False sharing: a bug with no shared variable
+
+Consider a parallel program in which each of eight threads maintains its own counter, and the counters are stored in an array:
+
+```cpp
+struct Counters {
+    long counts[8];   // one counter per thread, 8 bytes each
+};
+
+Counters c{};  // all eight counters fit in a single 64-byte line
+
+// Thread i runs:
+for (long n = 0; n < 100'000'000; ++n) {
+    c.counts[i]++;    // each thread touches only its own element
+}
+```
+
+Logically, there is no sharing at all. Each thread reads and writes a different eight-byte variable, no synchronization is needed, and the result is correct. Physically, all eight counters occupy one 64-byte cache line. When thread 0 increments its counter, it must own the line exclusively, invalidating every other core's copy. When thread 1 increments its counter a nanosecond later, it must steal the line back, invalidating thread 0's copy. The line ping-pongs between cores at the speed of the coherence interconnect, and each increment that should cost a cycle or two instead costs the full line-transfer latency — tens of cycles, sometimes more across sockets. Adding more threads makes it worse, not better; a program that scales negatively is a classic symptom.
+
+The same pattern appears in disguise everywhere. Per-thread statistics stored in adjacent struct fields. A reference count sitting next to a frequently read flag. Queue head and tail pointers updated by producer and consumer threads in the same line. Atomic variables packed into an array. In each case the source code looks clean, the data race detector is silent — there is genuinely no race — and yet the hardware serializes the threads through the coherence protocol.
+
+It is worth distinguishing false sharing from true sharing. In true sharing, threads really do contend for the same variable, such as a single global atomic counter, and the fix is algorithmic: shard the counter, batch updates, or accept the contention. In false sharing, the contention is an artifact of layout, and the fix is to change the layout so the variables no longer share a line. Confusing the two leads people to add locks or redesign algorithms when a few bytes of padding would have solved the problem.
+
+## The fix: padding, alignment, and separation
+
+The direct cure is to give each hot, independently written variable its own cache line. In C++17 and later, `alignas` expresses this cleanly, and `std::hardware_destructive_interference_size` names the minimum separation the implementation recommends, typically 64 or 128 bytes:
+
+```cpp
+#include <new>
+
+struct alignas(std::hardware_destructive_interference_size) PaddedCounter {
+    long value;
+    // The alignment forces each element onto its own line;
+    // the remaining bytes of the line are simply unused.
+};
+
+PaddedCounter counters[8];  // eight lines, no ping-pong
+```
+
+In Java, the `@Contended` annotation requests the same padding for fields, and many concurrency libraries pad their internal structures by hand with dummy fields. Rust offers cache-line alignment through wrapper types in crates such as `crossbeam-utils`, whose `CachePadded` type is a standard tool. Go programmers sometimes insert explicit padding arrays into structs that are written by different goroutines. The mechanism differs by language; the principle is identical.
+
+Padding is not free. It inflates memory use — eight counters now occupy 512 bytes instead of 64 — and larger structures mean more cache capacity consumed and more bandwidth spent when the data is scanned as a whole. Padding everything is therefore its own anti-pattern. Pad the specific fields that are written frequently by different threads, and leave read-mostly data packed, because shared reads do not trigger invalidations. A configuration struct read by every thread and written once a minute is perfectly happy sharing lines; it is the write-write and write-read combinations on the same line that hurt.
+
+A subtler variant deserves attention: read-write false sharing, where one thread writes a variable and other threads merely read a neighbor. The writer's invalidations force the readers to refetch the line repeatedly, so a hot status flag placed beside a counter can slow down every reader. Separating hot written fields from hot read fields — sometimes called splitting hot and cold data — fixes this. Keep the fields touched together in the same line, and keep fields touched by different threads, or at different frequencies, in different lines.
+
+## Layout beyond padding: arrays of structs versus structs of arrays
+
+False sharing is the multicore face of a broader truth: layout decides how many useful bytes each cache line delivers. Consider a particle simulation storing position, velocity, mass, and color per particle as an array of structs. A physics step that updates only positions loads every line in full but uses a fraction of its bytes; the velocity and color data evict other useful lines. Reorganizing as a struct of arrays — all x-coordinates together, all y-coordinates together — means a position pass streams through dense, fully utilized lines, and the prefetcher and SIMD units both work at full efficiency. Game engines and high-performance computing codes adopted data-oriented design for exactly this reason: the layout is chosen for the access pattern, not for the conceptual object model.
+
+The same reasoning explains why iterating a hash table or a tree of heap-allocated nodes is slow relative to scanning a flat array, why columnar storage wins for analytical queries that touch few columns of many rows, and why sorting pointers or indices is often slower than sorting the values themselves. In each case the question is identical: when a 64-byte line arrives, how much of it do we use before it is evicted, and how predictable is the next line we will need?
+
+<Callout title="Common trap" tone="orange">
+Do not pad blindly and do not guess. Padding a struct that is scanned sequentially by one thread makes the scan slower, and padding fields that are only read wastes cache for no benefit. False sharing is a diagnosis to confirm with measurement on the actual workload, because the same layout that is catastrophic under eight writing threads is optimal for a single-threaded pass.
+</Callout>
+
+## Detecting false sharing in practice
+
+Because the code looks innocent, detection relies on tools and experiments. On Linux, `perf c2c` — cache-to-cache — is purpose-built for this: it samples memory accesses and reports lines that are bouncing between cores, naming the offsets within the line that different cores write. A high count of HITM events, where a load hits a line modified in another core's cache, is the hardware's confession. Intel VTune and similar profilers surface the same signal. Even without specialized tools, the symptoms are recognizable: throughput that drops as threads are added, high CPU utilization with low progress, and performance that improves mysteriously when an unrelated field is added to a struct, shifting the layout.
+
+The cheapest experiment is often decisive. Add padding between the suspected fields, or move per-thread data into thread-local storage, and rerun the benchmark. If performance jumps severalfold, you have found it. Thread-local accumulation is frequently the best design anyway: each thread keeps its statistics in its own memory, touching no shared line at all during the hot loop, and merges results once at the end. The general principle is to make the hot path touch only memory that the executing core owns, and to pay for sharing once, at coarse granularity, rather than on every iteration.
+
+Atomics deserve a final word, because they interact with all of this. An atomic increment on an uncontended line is reasonably cheap; the same increment on a line bouncing between cores is brutally expensive, and no amount of clever memory-ordering relaxation fixes a layout problem. Before reaching for weaker memory orders or lock-free heroics, check whether the atomic shares a line with something else hot. Very often the fastest synchronization is the one the layout makes unnecessary.
+
+## Designing with the hardware in mind
+
+None of this requires memorizing microarchitecture manuals. A handful of habits covers most of the benefit. Store data that is accessed together contiguously, and prefer flat arrays over pointer-rich structures on hot paths. Keep per-thread mutable state separate, padded or thread-local, and merge infrequently. Split hot fields from cold ones so rarely used data does not evict the working set. Be suspicious of power-of-two strides and of structs whose size places hot fields at line boundaries. And measure with realistic thread counts on realistic hardware, because cache behavior is an emergent property of the whole system, not a fact you can read off the source.
+
+The deeper lesson is that memory is not a uniform array of bytes with equal access cost, however convenient that abstraction is. It is a hierarchy of copies moving in 64-byte lines under a coherence protocol, and programs that respect that reality run circles around programs that do not — with identical algorithms. When a multithreaded program refuses to scale and the locks look innocent, look at the layout. The bug may not be in what your threads share, but in what they merely sit next to.
+
+<ToolBox tools={[{name:'Data Size Converter', href:'https://meridianparagon.com/data-size-converter', note:'Convert between bytes, kilobytes, and megabytes when sizing cache footprints'}, {name:'Binary Hex Text Converter', href:'https://meridianparagon.com/binary-hex-text-converter', note:'Inspect addresses and offsets in binary and hexadecimal'}, {name:'Number Base Converter', href:'https://meridianparagon.com/number-base-converter', note:'Convert cache sizes and strides between decimal, hex, and binary'}, {name:'Scientific Calculator', href:'https://meridianparagon.com/scientific-calculator', note:'Work through latency and bandwidth arithmetic by hand'}, {name:'Average Mean Median Mode Calculator', href:'https://meridianparagon.com/average-mean-median-mode-calculator', note:'Summarize benchmark runs before trusting a speedup claim'}]} />
