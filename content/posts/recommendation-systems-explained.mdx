@@ -1,0 +1,100 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Recommendation Systems Explained: Collaborative Filtering to Modern Ranking
+
+Open a streaming app in the United States and the first row is rarely the same for two people. One viewer gets prestige dramas and true crime, another gets stand-up specials and animated series, and a third gets a wall of reality television. The catalog is identical; the ordering is not. That ordering is the product of a recommendation system, and for large consumer platforms it is often the single most valuable piece of software they operate. Netflix has long attributed the majority of viewing hours to recommendations rather than search, Amazon built its early growth on "customers who bought this also bought," and every major social feed is, underneath the interface, a ranking problem solved billions of times a day.
+
+Recommendation systems look like magic from the outside, but they are built from a small set of durable ideas: represent users and items, predict how a user will respond to an item they have not seen, retrieve a manageable set of candidates from a huge catalog, and rank those candidates under real constraints like latency, diversity, and business rules. This article walks through that stack from the classic collaborative filtering that powered the first generation of recommenders to the two-tower neural networks and learning-to-rank models that power modern feeds — and the failure modes, from filter bubbles to feedback loops, that engineers have to design against.
+
+<KeyTakeaways items={["A recommender predicts a user's response to unseen items; explicit ratings are rare, so most systems learn from implicit signals like clicks, watch time, and purchases.", "Collaborative filtering finds patterns across users and items without understanding content; content-based filtering does the opposite, and hybrids combine both.", "Matrix factorization and embeddings turn sparse user-item interactions into dense vectors, so similarity becomes a dot product.", "Production systems are usually two stages: fast candidate retrieval from millions of items, then a heavier ranking model that scores a few hundred survivors.", "Offline accuracy is not enough: position bias, feedback loops, cold start, and diversity decide whether a model that wins in testing wins with real users."]} />
+
+## The prediction problem, stated precisely
+
+Strip away the interface and a recommendation system answers one question repeatedly: given everything known about this user and this context, which items should be shown, in which order, right now? The catalog might contain ten million videos, a hundred million products, or effectively unbounded posts. The user will look at perhaps a few dozen. The system must compress the catalog into a short, ordered list that maximizes some objective — watch time, purchases, satisfaction, retention — without taking so long that the page feels slow.
+
+The raw material is interaction data, and it comes in two flavors. Explicit feedback is what users deliberately tell you: star ratings, likes, thumbs up or down. It is clean but scarce, because most people never rate anything. Implicit feedback is what their behavior reveals: clicks, dwell time, completed videos, skipped tracks, items added to a cart and abandoned. It is abundant but ambiguous — a click can mean delight or a misleading thumbnail, and not clicking can mean dislike or simply never seeing the item. Modern systems are built mostly on implicit signals, carefully weighted: a finished movie is a stronger positive than a hover, and a quick bounce back to the feed is a quiet negative.
+
+One property shapes everything else: the data is sparse. A user who has rated a hundred movies out of a catalog of fifty thousand has filled in 0.2 percent of their row in the user-item matrix. Multiply that across millions of users and the matrix is almost entirely empty. The entire field exists to generalize from that sliver — to infer the missing entries well enough to rank the top of the list correctly, which is a much weaker and more achievable requirement than predicting every entry accurately.
+
+## Collaborative filtering: wisdom of the crowd, formalized
+
+The founding idea of recommendation is collaborative filtering: people who agreed in the past will agree in the future. If you and another viewer both loved the same ten obscure documentaries, the eleventh documentary they loved is a good bet for you, even though the system knows nothing about documentaries. Early systems implemented this literally as neighborhood methods. User-based filtering finds users with similar taste and recommends what they liked; item-based filtering, popularized by Amazon, finds items that tend to be liked by the same people and recommends items similar to ones you already enjoyed. Item-based methods proved more stable in practice, because item similarities change slowly while user tastes drift, and they produce recommendations that are easy to explain: "because you watched X."
+
+Neighborhood methods have a weakness, though. Similarity computed directly from overlapping ratings is noisy when overlap is tiny, and it cannot capture latent structure — the fact that taste clusters along dimensions nobody labeled, like "slow-burn character dramas" versus "plot-driven thrillers." That insight led to the technique that defined the field's second era.
+
+## Matrix factorization and the embedding idea
+
+The Netflix Prize, a 2006–2009 competition offering a million dollars for a 10 percent improvement in rating prediction, pushed matrix factorization into the mainstream. The idea is elegant: instead of storing the giant sparse matrix of ratings, approximate it as the product of two smaller dense matrices. Every user gets a vector of, say, 64 numbers; every item gets a vector of 64 numbers; the predicted rating is their dot product. Training adjusts those vectors so the dot products match the observed ratings as closely as possible, with regularization to keep the model from memorizing noise.
+
+The learned dimensions are not labeled, but they behave like taste axes. One dimension might separate action from romance, another might capture tolerance for subtitles, a third might encode era. Users and items end up as points in the same geometric space, and recommendation becomes geometry: find the item vectors closest to, or most aligned with, the user's vector. This is the same embedding idea that later transformed natural language processing, and it is why modern recommenders and modern language models feel like cousins — both learn dense representations from co-occurrence.
+
+```python
+# Simplified matrix factorization with implicit feedback (ALS-style intuition)
+import numpy as np
+
+# R: sparse user-item matrix of confidence-weighted interactions
+# Learn user factors P and item factors Q so that P @ Q.T approximates R
+rng = np.random.default_rng(42)
+n_users, n_items, factors = R.shape[0], R.shape[1], 64
+P = rng.normal(scale=0.1, size=(n_users, factors))
+Q = rng.normal(scale=0.1, size=(n_items, factors))
+
+for epoch in range(20):
+    # Alternate: fix Q, solve for each user; fix P, solve for each item.
+    # (Closed-form ridge regression per row; details omitted for clarity.)
+    P = solve_rows(R, Q, regularization=0.1)
+    Q = solve_rows(R.T, P, regularization=0.1)
+
+# Recommend: score every item for a user with one dot product,
+# then exclude items the user has already consumed.
+scores = P[user_id] @ Q.T
+top_items = np.argsort(-scores)[:50]
+```
+
+Two extensions matter in practice. First, biases: some users rate generously, some items are universally liked, and adding a per-user and per-item bias term captures that cheaply so the vectors can focus on taste. Second, implicit-feedback weighting: with clicks instead of stars, algorithms like weighted alternating least squares treat every interaction as a positive with a confidence weight, and every non-interaction as a weak negative. That reframing — absence of evidence as weak evidence of absence — is what makes factorization work on behavioral data.
+
+## Content-based filtering and the cold-start problem
+
+Collaborative filtering has a blind spot: it knows nothing about an item nobody has interacted with, or a user who just signed up. This is the cold-start problem, and it is why pure collaborative systems are rare in production. Content-based filtering attacks from the other side. It represents items by their attributes — genre, cast, text description, audio features, price band, brand — and users by the attributes of things they liked, then recommends items whose attributes match. A brand-new song with known tempo, key, and instrumentation can be recommended on day one; a brand-new user who picks three favorite genres during onboarding immediately gets something sensible.
+
+The trade-off is serendipity. Content-based systems tend to recommend more of the same, because similarity in attribute space is a conservative notion of relevance. Collaborative systems can surface surprising items that share no obvious attributes with your history but are loved by people like you. Most production systems are hybrids: content features feed the model alongside IDs, so the system can fall back on attributes when interaction data is thin and lean on behavior when it is rich. Modern neural recommenders make this natural — user history, item metadata, and context are all embedded and combined in one network.
+
+<Callout title="Cold start is a product problem too">
+Engineering can only do so much with zero data. Onboarding flows that ask new users to pick interests, defaulting to high-quality popular items, and borrowing signals from a user's other activity are often worth more than a cleverer model. The best cold-start strategy is usually to collect a little signal quickly and gracefully.
+</Callout>
+
+## How production systems actually run: retrieve, then rank
+
+Scoring every item in a catalog of millions with a heavy model, per user, per request, inside a hundred milliseconds, is not feasible. So production recommenders split the work into stages. The retrieval stage (also called candidate generation) uses cheap methods to pull a few hundred or thousand plausible items from the full catalog: nearest-neighbor search over item embeddings, item-to-item similarity from recent history, trending lists, followed accounts, geographic filters. Each source contributes candidates, and together they aim for high recall — the good items must be in the set, even if the ordering is rough.
+
+The ranking stage then applies the expensive model to that small set. This is where deep networks shine: they can consume hundreds of features — the user's recent sequence of actions, the item's engagement statistics, time of day, device, cross-features between user and item — and predict several outcomes at once: probability of click, probability of a long watch, probability of a like, probability of hiding the post. A final scoring function combines those predictions into one number, often a weighted sum whose weights encode product judgment about what the platform values. A last re-ranking pass enforces diversity (not ten videos from the same creator in a row), freshness, policy rules, and deduplication.
+
+| Stage | Input size | Typical technique | Optimized for |
+| --- | --- | --- | --- |
+| Candidate generation | Millions of items | Embedding nearest neighbors, item similarity, rules | Recall and speed |
+| Ranking | Hundreds of candidates | Gradient-boosted trees or deep neural network | Predicted engagement quality |
+| Re-ranking | Dozens of items | Business rules, diversity constraints, blending | User experience and policy |
+| Serving | Final list | Caching, A/B test assignment, logging | Latency and measurability |
+
+The two-tower architecture is the workhorse of modern retrieval. One neural network encodes the user (history, demographics, context) into a vector; another encodes the item (metadata, text, statistics) into a vector of the same size; relevance is their dot product. Because item vectors can be precomputed for the whole catalog, retrieval becomes an approximate nearest-neighbor search — find the item vectors closest to this user's vector — which specialized indexes answer in milliseconds over billions of items. Training uses contrastive learning: the model learns to pull vectors of items the user engaged with toward the user vector and push randomly sampled items away, with in-batch negatives making training efficient at scale.
+
+Sequence models added another leap. A user's taste is not a static average; it is a trajectory, and recent actions usually matter more than old ones. Architectures borrowed from language modeling — transformers over the sequence of items a user has interacted with — let the model weight which past actions are relevant to the candidate being scored. Watching three cooking videos this morning should influence lunch-hour recommendations more than a documentary from last year, and attention mechanisms capture exactly that.
+
+## Evaluation: where good models go to be humbled
+
+Offline evaluation is seductive and treacherous. The standard approach holds out some interactions, trains on the rest, and measures ranking quality with metrics like recall at K (did the held-out items appear in the top K?) and NDCG (were they ranked high, with position discounts?). These metrics are essential for iterating quickly, but they carry biases. The logged data only contains items the previous system chose to show, so a new model is graded on the old model's choices — position bias means items shown at the top got clicked partly because they were at the top. Techniques like inverse propensity scoring correct for this statistically, but the only ground truth is an online A/B test with real users, measuring not just clicks but retention and satisfaction over weeks.
+
+The deeper trap is the feedback loop. A recommender decides what users see; users can only engage with what they see; that engagement becomes tomorrow's training data. Left unchecked, the loop narrows: popular items get shown more, gather more data, and get shown more still, while niche items starve. Users' apparent tastes converge toward what the system already believes about them — the filter bubble dynamic. Countermeasures are a standard part of the toolkit: exploration (deliberately showing some uncertain items, as in bandit algorithms, to learn), diversity constraints in re-ranking, popularity debiasing during training, and objectives that value long-term retention over immediate clicks. Clickbait is the canonical failure of a naive objective: it maximizes the click metric while destroying the trust that keeps users coming back.
+
+<Callout title="Common trap" tone="orange">
+Optimizing purely for clicks or watch time will find the most compulsive content, not the most satisfying. Mature teams treat the ranking objective as a product decision, blend in explicit satisfaction signals like surveys and "not interested" actions, and watch guardrail metrics — hides, reports, churn — alongside engagement.
+</Callout>
+
+## Privacy, fairness, and the direction of travel
+
+Recommendation systems run on behavioral data, which makes them a focal point for privacy regulation and public scrutiny in the US and abroad. Data minimization, on-device personalization, and federated learning — training models without centralizing raw user data — are active engineering responses, alongside simpler disciplines like retention limits and clear user controls over history. Fairness cuts both ways: creators and sellers depend on recommenders for reach, so opaque ranking changes can feel like arbitrary economic shocks, and systems can amplify or dampen existing biases in who gets seen.
+
+The technical frontier is converging with the rest of AI. Large language models are entering the stack as feature extractors and item encoders — turning titles, descriptions, and reviews into rich embeddings — and generative approaches reframe recommendation as sequence generation. But the core architecture has been stable for a decade: retrieve broadly, rank carefully, re-rank for experience, measure honestly, and explore enough to keep learning. The systems that feel magical are usually the ones that respect that loop, including the humility to test whether the magic is real.
+
+<ToolBox tools={[{name:'CSV to JSON', href:'https://meridianparagon.com/csv-to-json', note:'Turn exported interaction logs into JSON for analysis'}, {name:'JSON to CSV', href:'https://meridianparagon.com/json-to-csv', note:'Flatten recommendation API responses into a spreadsheet'}, {name:'Average, Mean, Median, Mode Calculator', href:'https://meridianparagon.com/average-mean-median-mode-calculator', note:'Summarize rating distributions before modeling them'}, {name:'Fake Data Generator', href:'https://meridianparagon.com/fake-data-generator', note:'Create synthetic users and items to test a recommender pipeline'}, {name:'Random Number Generator', href:'https://meridianparagon.com/random-number-generator', note:'Sample items for exploration slots and A/B assignments'}]} />

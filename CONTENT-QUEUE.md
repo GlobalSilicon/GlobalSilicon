@@ -27,10 +27,21 @@ Rules: English, CS/tech only, 1500+ words research-level, local generated cover 
 19. neural-network-training (Artificial Intelligence)
 20. docker-containers-explained (Software Engineering)
 
+## Done (batch 3, 2026-12-28) — 10 posts
+21. regular-expressions-mastery (Web Development)
+22. binary-search-and-beyond (Computer Science)
+23. jwts-done-right (Cybersecurity)
+24. prompt-engineering-as-engineering (Artificial Intelligence)
+25. message-queues-explained (Software Engineering)
+26. css-layout-systems (Web Development)
+27. memory-management-garbage-collection (Computer Science)
+28. oauth-2-flow-explained (Cybersecurity)
+29. recommendation-systems-explained (Artificial Intelligence)
+30. testing-pyramid-in-practice (Software Engineering)
+
 ## Next batches (rotate 5 categories, demand-led)
-Batch 3: Regular Expressions Mastery; Binary Search & Beyond; JWTs Done Right; Prompt Engineering as Engineering; Message Queues; CSS Layout Systems; Memory Management & GC; OAuth 2.0 Flow; Recommendation Systems; Testing Pyramid in Practice.
 Batch 4: WebSockets & Real-Time; Graph Algorithms (BFS/DFS/Dijkstra); Zero-Trust Security; Fine-Tuning vs RAG; Event-Driven Architecture; HTTP/2 & HTTP/3; CPU Caches & False Sharing; SQL Joins Visualised; Computer Vision Basics; CI/CD Pipelines.
-Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 20/1000.
+Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 30/1000.
 
 ## Tool-link rotation log
 Batch 1 tools used per post are recorded in each MDX ToolBox. Rotate; do not repeat same five.

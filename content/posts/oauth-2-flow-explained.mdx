@@ -1,0 +1,95 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# OAuth 2.0 Flow Explained: Authorization Code, PKCE, and Tokens Done Safely
+
+Clicking "Sign in with Google" feels like a single step, but underneath it is a carefully choreographed exchange designed to solve a specific, dangerous problem: how can an application act on your behalf at another service without ever seeing your password? Before OAuth, the answer was often that it could not, so users pasted their credentials into third-party apps, which stored them, replayed them, and could do anything the user could do, forever, with no way to revoke access short of changing the password. OAuth 2.0, standardized as RFC 6749 in 2012 and refined by a decade of security best practice, replaced that with delegated authorization: scoped, expiring, revocable tokens that grant an application exactly the access the user approved and nothing more.
+
+This article explains the flow that modern applications should actually use — the authorization code flow with PKCE — along with the roles, tokens, and parameters involved, the attacks each piece defends against, and the mistakes that still turn up in production systems. Whether you are adding social login to a web app in the United States or securing a mobile client calling your own API, this is the model to internalize.
+
+<KeyTakeaways items={["OAuth 2.0 is authorization, not authentication; OpenID Connect adds the identity layer on top of it.", "The authorization code flow with PKCE is the recommended flow for web, mobile, and single-page applications.", "Access tokens are short-lived bearer credentials; refresh tokens are long-lived and must be rotated and protected.", "State, nonce, exact redirect URI matching, and PKCE each block a specific attack — none of them is optional decoration.", "Implicit and password grants are deprecated; if a tutorial teaches them, the tutorial is out of date."]} />
+
+## The four roles
+
+OAuth defines four roles, and keeping them straight dissolves most confusion. The resource owner is the user, who owns the data. The client is the application asking for access — a web app, a mobile app, a single-page application. The authorization server is the service that authenticates the user, obtains consent, and issues tokens; it is often run by the same organization as the resource server, which hosts the protected API and accepts tokens. When you sign in with Google to a third-party site, you are the resource owner, the site is the client, Google's accounts service is the authorization server, and Google's APIs are resource servers.
+
+Two distinctions matter immediately. First, OAuth is about authorization — granting access — not authentication, which is proving who you are. OAuth alone tells a client that it may access certain resources; it does not reliably tell the client who the user is. OpenID Connect, built on top of OAuth, adds an ID token, a signed JWT containing identity claims, and is the right tool for "sign in with" features. Using a raw OAuth access token as proof of identity is a classic vulnerability, because a token issued for one application can be replayed to another that fails to check its audience.
+
+Second, clients come in two kinds. A confidential client runs on a server you control and can keep a secret, authenticating itself to the authorization server with a client secret or, better, a private key. A public client — a mobile app, a desktop app, code running in a browser — cannot keep secrets, because anything shipped to the user's device can be extracted. Much of modern OAuth design, PKCE included, exists to make the flow safe for public clients without pretending they can hold a secret.
+
+## The authorization code flow, step by step
+
+The authorization code flow separates the user's interaction with the authorization server from the client's receipt of tokens, using a short-lived, single-use code as the bridge. With PKCE, which is now recommended for every client type, the full sequence looks like this.
+
+First, the client generates a code verifier, a high-entropy random string, and derives a code challenge from it by hashing with SHA-256 and base64url-encoding the result. It also generates a random state value. Then it redirects the user's browser to the authorization server's authorization endpoint with parameters identifying itself and the request:
+
+```text
+GET https://auth.example.com/authorize
+  ?response_type=code
+  &client_id=my-web-app
+  &redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback
+  &scope=openid%20profile%20email
+  &state=af0ifjsldkj
+  &code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+  &code_challenge_method=S256
+```
+
+The authorization server authenticates the user — password, passkey, multi-factor, whatever its policy requires, none of which the client ever sees — and asks for consent to the requested scopes, unless consent was already granted. It then redirects the browser back to the client's registered redirect URI with a code and the same state value. The client verifies that state matches the value it sent, which binds the response to the request it initiated and blocks login CSRF attacks where an attacker injects their own code into a victim's session.
+
+Finally, the client exchanges the code at the token endpoint, over a direct HTTPS connection that never passes through the browser, presenting the original code verifier. The server hashes the verifier, compares it to the challenge stored with the code, and only then issues tokens:
+
+```bash
+curl -X POST https://auth.example.com/token \
+  -d grant_type=authorization_code \
+  -d code=SplxlOBeZQQYbYS6WxSbIA \
+  -d redirect_uri=https://app.example.com/callback \
+  -d client_id=my-web-app \
+  -d code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+```
+
+The response contains an access token, its lifetime in seconds, the granted scopes, and usually a refresh token. The client then calls the resource server with the access token in an Authorization header using the Bearer scheme. Notice what never happened: the client never saw a password, tokens never appeared in a browser URL where they would leak into logs and history, and the code that did travel through the browser is useless to anyone who intercepts it without the verifier.
+
+<Callout title="Why PKCE matters">
+PKCE — Proof Key for Code Exchange, pronounced "pixy" — binds the token exchange to the client instance that started the flow. An attacker who steals the authorization code from a redirect cannot redeem it, because they do not have the code verifier, which never left the legitimate client. It was designed for mobile apps, where a malicious app could register the same redirect scheme, but it protects every client type and is now required by current best practice.
+</Callout>
+
+## Tokens: access, refresh, and ID
+
+The three token types have different jobs, lifetimes, and handling rules, and confusing them causes real breaches.
+
+Access tokens authorize API calls. They are bearer tokens: whoever presents one is treated as authorized, with no additional proof. That simplicity is why they must be short-lived — minutes to an hour is typical — transmitted only over TLS, and scoped as narrowly as possible. An access token may be opaque, meaningful only to the authorization server, which resource servers validate by calling an introspection endpoint; or it may be a self-contained JWT, validated locally by checking the signature, issuer, audience, and expiry. JWTs scale beautifully and revoke badly: a signed token is valid until it expires, and there is no built-in way to take it back, which is another argument for short lifetimes.
+
+Refresh tokens exist to obtain new access tokens without bothering the user again. They are long-lived, which makes them the most valuable target in the system, and current practice treats them accordingly: rotate on every use, so each refresh returns a new refresh token and invalidates the old one; detect reuse of an already-rotated token as evidence of theft and revoke the whole token family; and store them only where they can be protected — server-side for web apps, in platform secure storage for mobile apps, and ideally not in browser-accessible storage for single-page applications, where a backend-for-frontend pattern keeps tokens out of JavaScript entirely.
+
+ID tokens, from OpenID Connect, are JWTs about the authentication event: who the user is, when they authenticated, and which client the token was issued for. The client validates the signature against the provider's published keys, checks issuer, audience, and expiry, and compares the nonce claim against the value it sent, which prevents replay of an ID token from a different flow. ID tokens are for the client to establish a session; they are not API credentials and should never be sent to resource servers as access tokens.
+
+| Token | Purpose | Typical lifetime | Sent to |
+| --- | --- | --- | --- |
+| Authorization code | One-time bridge from browser to client | Under 10 minutes, single use | Token endpoint only |
+| Access token | Authorize API calls | Minutes to 1 hour | Resource server |
+| Refresh token | Obtain new access tokens | Days to months, rotated | Token endpoint only |
+| ID token (OIDC) | Prove who authenticated | Minutes | The client itself |
+
+## Scopes, consent, and least privilege
+
+Scopes name the permissions being requested — read a profile, read email, write to a calendar — and the consent screen is where the user agrees to them. Good scope design is least privilege applied to delegation: request only what the feature needs, ask for more later when a feature requires it rather than everything up front, and make scope descriptions honest enough that a user can make a real decision. From the resource server's side, scopes must be enforced on every request, not assumed from the fact that a token is valid; a token scoped for reading must not be able to write, and audience validation must ensure a token minted for one API is rejected by another.
+
+Users also need a way out. Revocation — disconnecting an app in account settings — must actually invalidate refresh tokens and, where possible, access tokens, and clients should handle revocation gracefully by sending the user through authorization again rather than failing mysteriously. Delegated access that cannot be withdrawn is just credential sharing with better branding.
+
+## The flows you should not use
+
+OAuth 2.0 originally defined several grants, and the field has spent a decade retiring the unsafe ones. The implicit flow returned access tokens directly in the redirect URL fragment, exposing them to browser history, logs, and any script on the page, with no way to confirm the token came from a flow the client started. It is deprecated; single-page applications should use authorization code with PKCE instead, which modern browsers and authorization servers fully support. The resource owner password credentials grant had the client collect the user's password and exchange it directly, recreating exactly the credential-sharing problem OAuth exists to eliminate; it survives only in narrow legacy migrations and should never be chosen for new work. The client credentials grant remains legitimate for machine-to-machine calls with no user involved, where the client authenticates as itself — just do not use it to impersonate users.
+
+Two newer patterns are worth knowing. Device authorization flow serves input-constrained devices like TVs, showing a short code the user approves on a phone. And sender-constrained tokens, through DPoP or mutual TLS, bind an access token to a key the client holds, so a stolen token cannot be replayed from another machine — the direction high-security APIs are moving as bearer-token theft remains a leading incident cause.
+
+<Callout title="Common trap" tone="orange">
+Registering loose redirect URIs — wildcards, open redirectors, or http on anything but localhost — quietly undoes the whole flow, because the authorization code is delivered to that URI. Match redirect URIs exactly, character for character, and treat any request to relax that rule as a security review, not a configuration tweak.
+</Callout>
+
+## A production checklist
+
+Pulling the threads together, a safe implementation is mostly a list of small disciplines applied without exception. Use authorization code with PKCE for every interactive client. Generate state and nonce with a cryptographic random source and verify them on return. Match redirect URIs exactly and require HTTPS everywhere, with localhost as the only development exception. Keep access tokens short-lived and narrowly scoped, validate issuer, audience, expiry, and signature on every use, and never accept an ID token where an access token belongs. Rotate refresh tokens, detect reuse, and store tokens where JavaScript and logs cannot reach them — never in URLs, never in local storage if you can avoid it, never in analytics. Use a maintained library for your platform rather than hand-rolling the protocol, because the edge cases — key rotation, clock skew, error handling that does not leak information — are exactly where hand-rolled implementations fail.
+
+OAuth endures because it got the core idea right: access should be delegated, scoped, expiring, and revocable, and passwords should stay between the user and the service that owns them. The authorization code flow with PKCE is that idea in its current, hardened form. Implement it with the disciplines above, and "sign in with" becomes what it should be — a convenience for users that does not quietly become a liability for everyone involved.
+
+<ToolBox tools={[{name:'JWT Decoder', href:'https://meridianparagon.com/jwt-decoder', note:'Inspect the header, claims, and expiry of ID and access tokens'}, {name:'SHA Hash Generator', href:'https://meridianparagon.com/sha-hash-generator', note:'Understand the SHA-256 hashing behind the PKCE code challenge'}, {name:'Random String Generator', href:'https://meridianparagon.com/random-string-generator', note:'Generate high-entropy values like state, nonce, and code verifiers'}, {name:'URL Encoder', href:'https://meridianparagon.com/url-encoder', note:'Encode redirect URIs and authorization parameters correctly'}, {name:'API Tester', href:'https://meridianparagon.com/api-tester', note:'Call a protected API with a Bearer token and inspect the response'}]} />

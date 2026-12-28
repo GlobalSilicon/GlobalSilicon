@@ -1,0 +1,127 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Binary Search and Beyond: Searching Sorted Data Like an Engineer
+
+Binary search is the rare algorithm that everyone learns early and almost everyone implements wrong at least once. The idea fits in a sentence: in sorted data, check the middle element, discard half the candidates, and repeat. The execution, however, has humbled generations of programmers. Jon Bentley reported that when he assigned binary search in a course for professional programmers, only about ten percent produced a correct implementation on the first try — and a famous overflow bug survived in Java's standard library implementation for nearly a decade before Joshua Bloch publicized it in 2006. An algorithm this simple should not be this treacherous, and the gap between the idea and the implementation is exactly where engineering lives.
+
+This article treats binary search the way an engineer should: as a contract with preconditions, an invariant that guarantees correctness, a family of variants that answer richer questions than "is it there," and a pattern that generalizes far beyond arrays — to searching answer spaces, debugging history, and designing data structures. We will write it correctly, prove to ourselves why it terminates, compare it honestly against hash tables and linear scans, and then go beyond it, because the most valuable thing binary search teaches is not how to find a number. It is how to halve a problem.
+
+<KeyTakeaways items={["Binary search needs sorted data and random access; without both, its logarithmic guarantee evaporates.", "Correctness rests on one invariant: if the target exists, it is always inside the current interval, and the interval always shrinks.", "The midpoint must be computed as lo + (hi - lo) / 2 to avoid integer overflow on large arrays.", "Lower-bound and upper-bound variants answer range, insertion, and counting questions that plain search cannot.", "Binary search generalizes to any monotonic predicate: versions, capacities, rates, and answer spaces."]} />
+
+## Why halving is so powerful
+
+A linear search over a million elements checks, on average, half a million of them. Binary search checks about twenty, because each comparison halves the remaining candidates and two to the twentieth power is roughly a million. Scale the data to a billion elements and linear search needs five hundred million comparisons on average, while binary search needs thirty. This is the arithmetic of logarithms: the work grows with the number of times you can halve the input, so multiplying the data by a thousand adds only about ten steps. Few ideas in computing buy so much for so little.
+
+The price is paid up front. The data must be sorted, and sorting a million elements costs far more than one linear scan, so binary search only wins when you search repeatedly, when the data arrives sorted, or when sorted order is maintained by a structure built for the purpose. It also needs random access — the ability to jump to the middle element in constant time. In a linked list, reaching the middle costs a walk, and the logarithmic advantage collapses. Every algorithm is a trade; binary search trades preprocessing and access pattern for astonishing query speed.
+
+| Elements | Linear search, average checks | Binary search, worst checks |
+| --- | --- | --- |
+| 100 | 50 | 7 |
+| 10,000 | 5,000 | 14 |
+| 1,000,000 | 500,000 | 20 |
+| 1,000,000,000 | 500,000,000 | 30 |
+| 1,000,000,000,000 | 500,000,000,000 | 40 |
+
+Read the last row slowly. A trillion elements — more than any single array you will ever hold — still needs only forty comparisons. That is why sorted structures underpin databases, file systems, and search indexes: halving scales past the point where intuition gives up.
+
+## The invariant that makes it correct
+
+Most binary search bugs come from improvising the boundary updates. The cure is to choose one interval convention and defend an invariant. The cleanest convention for modern code is the half-open interval: candidates live in `[lo, hi)`, meaning lo is included and hi is excluded, exactly like array slices in Python, Rust, and Go. Initially lo is 0 and hi is the length. The invariant has two parts: if the target exists, its index lies within the interval, and everything outside the interval has been proven irrelevant. Each step examines the midpoint; if the midpoint value is too small, the target can only be to the right, so lo moves past the midpoint; if too large, hi moves to the midpoint. Either way the interval strictly shrinks, so the loop must terminate, and when the interval is empty the target is absent — proven, not assumed.
+
+```python
+def binary_search(a, target):
+    lo, hi = 0, len(a)          # candidates in [lo, hi)
+    while lo < hi:
+        mid = lo + (hi - lo) // 2
+        if a[mid] < target:
+            lo = mid + 1        # target is strictly right of mid
+        elif a[mid] > target:
+            hi = mid            # target is strictly left of mid
+        else:
+            return mid
+    return -1
+```
+
+Three details carry the correctness. The midpoint formula `lo + (hi - lo) // 2` avoids the overflow that `(lo + hi) // 2` suffers in fixed-width integer languages when lo and hi are large — the exact bug that lived in Java's library, where the sum overflowed to a negative number for arrays with more than about a billion elements. The updates `lo = mid + 1` and `hi = mid` are asymmetric because the half-open convention makes them so: the midpoint itself has been examined and excluded either way, and mixing conventions — writing `hi = mid - 1` in a half-open loop — is how infinite loops and skipped elements are born. And the loop condition `lo < hi` means an empty interval ends the search, which handles empty arrays and missing targets with no special cases. Elegance here is not aesthetics; it is the absence of places for bugs to hide.
+
+<Callout title="Test the boundaries, not the middle">
+Binary search fails at the edges: empty array, single element, target smaller than everything, target larger than everything, duplicates, and target at the first and last positions. A test suite with those seven cases catches nearly every boundary bug ever written. The middle takes care of itself.
+</Callout>
+
+## Beyond found-or-not: bounds, ranges, and insertion
+
+Real engineering questions are rarely "is this exact value present." They are "where would this value be inserted to keep the array sorted," "how many records fall in this date range," "what is the first version that contains the bug," or "what is the largest price under this budget." The lower-bound and upper-bound variants answer all of them. Lower bound finds the first index whose value is greater than or equal to the target; upper bound finds the first index whose value is strictly greater. Together they delimit the full range of duplicates, give the insertion point, and turn counting into subtraction: the number of elements equal to a value is upper bound minus lower bound, and the number in any range is one bound minus the other.
+
+```python
+def lower_bound(a, target):
+    lo, hi = 0, len(a)
+    while lo < hi:
+        mid = lo + (hi - lo) // 2
+        if a[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo   # first index with a[index] >= target, or len(a)
+
+def upper_bound(a, target):
+    lo, hi = 0, len(a)
+    while lo < hi:
+        mid = lo + (hi - lo) // 2
+        if a[mid] <= target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo   # first index with a[index] > target, or len(a)
+```
+
+Notice that these variants never check for equality and never return early. They converge on a boundary, which is why they compose so well: Python's `bisect` module, C++ `lower_bound` and `upper_bound`, and Rust's `partition_point` are all this idea in standard-library form. Once you internalize "search for the boundary where a predicate flips," you own the general tool, and exact-match search becomes a special case. This is also the right mental model for duplicates: a plain search returns some matching index, arbitrary among equals, while bounds return the whole span deterministically.
+
+| Question | Tool | How |
+| --- | --- | --- |
+| Is the value present? | Exact search or lower bound | Check the element at the lower bound |
+| Where does it insert? | Lower bound | Insert there to preserve sorted order |
+| How many duplicates? | Upper minus lower bound | The width of the equal range |
+| How many in a range? | Two bounds | lower_bound(end) minus lower_bound(start) |
+| Largest value under a budget | Upper bound, step back one | The element before the first over-budget value |
+| First bad version | Lower bound on a predicate | First index where the predicate turns true |
+
+## Searching the answer space
+
+The deepest generalization drops the array entirely. Binary search works on any monotonic predicate: a yes-or-no question whose answers flip exactly once, from false to true, as the input increases. Given such a predicate, you can find the flip point by halving, whether the domain is array indices, version numbers, shipping capacities, or interest-free quantities like server counts and batch sizes. "What is the smallest capacity that lets us ship all packages within five days?" is a binary search if feasibility is monotonic — if a capacity works, every larger capacity works too. "What is the maximum rate at which this system stays stable?" is one if stability degrades monotonically. A surprising share of optimization problems in interviews and in production reduces to proving monotonicity and then halving.
+
+The same pattern debugs history. `git bisect` binary-searches a commit range for the first bad commit, asking you — or an automated test — to label midpoints good or bad, and finds the culprit in logarithmic steps instead of checking every change. Anyone who has bisected a regression across ten thousand commits has felt the trillion-element row of the table in their bones. The predicate there is "does this revision exhibit the bug," and the sorted order is time.
+
+```python
+def first_true(lo, hi, predicate):
+    # predicate is monotonic: False...False True...True on [lo, hi)
+    while lo < hi:
+        mid = lo + (hi - lo) // 2
+        if predicate(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+```
+
+Floating-point domains need one adjustment: instead of halving until the interval is empty, halve a fixed number of times — fifty iterations shrink any reasonable interval far below double precision — or until the interval is smaller than your tolerance. The invariant thinking is identical; only the termination condition changes.
+
+<Callout title="Common trap" tone="orange">
+Binary search on data that is almost sorted, sorted by a different key, or sorted with a comparator that disagrees with the search comparator does not fail loudly. It returns wrong answers confidently, usually "not found" for values that exist. When a search misbehaves, verify the precondition before debugging the loop.
+</Callout>
+
+## Honest comparisons: hash tables, linear scans, and trees
+
+If binary search is this good, why do hash tables dominate everyday lookups? Because for exact-match questions, a hash table answers in expected constant time without requiring sorted order, and it supports insertion and deletion without shifting elements. Binary search fights back on everything order-shaped: range queries, nearest neighbors, predecessor and successor, sorted iteration, and predictable worst-case behavior with no hash-flooding attack surface. A sorted array plus binary search is also remarkably cache-friendly at the leaves and uses no extra memory, which is why static datasets — dictionaries, routing tables, embedded lookup data — so often ship as sorted arrays.
+
+Linear search keeps its own honest niche. For small arrays, the constant factors win: a linear scan is simple, branch-predictable, and touches memory sequentially, which modern CPUs prefetch beautifully, while binary search jumps around and mispredicts branches. Below a few dozen elements, linear is frequently faster in wall-clock time despite worse asymptotics, and hybrid strategies — binary search down to a small window, then scan — exploit exactly that. Interpolation search goes further for uniformly distributed numeric data, estimating the position from the value the way you open a phone book near the right letter, and can beat logarithmic time on such data while degrading badly on skewed distributions.
+
+When data changes constantly and order matters, the sorted array's weakness — O(n) insertion — hands the job to balanced search trees and their disk-oriented cousins, B-trees, which are binary search generalized to many keys per node so that each step reads one disk block or cache line. Database indexes, file system directories, and ordered maps in standard libraries are this idea at scale. Seen that way, binary search is not one algorithm but the seed of a family: halve, compare, discard, and let the structure maintain the order that makes halving possible.
+
+## Engineering checklist
+
+Treat binary search as a contract and the bugs mostly vanish. Confirm the data is sorted by the same key and comparator you search with. Pick one interval convention — half-open is recommended — and write the invariant in a comment. Compute the midpoint without overflow. Reach for bounds and predicates before writing a bespoke loop, and prefer your standard library's tested implementation (`bisect`, `lower_bound`, `partition_point`, `Arrays.binarySearch`) over hand-rolled code in production. Test the seven boundary cases. And when the problem is not an array at all, ask the question that unlocks the pattern: is there a monotonic predicate here, and can I halve the space of answers?
+
+That last question is the real inheritance. Sorting, searching, bisecting history, sizing capacity, tuning thresholds — the engineer's reflex of replacing "check everything" with "find where the answer flips, then halve toward it" compounds across a career. Binary search is where that reflex is learned, on the simplest possible stage, with the boundaries sharp enough to teach respect. Master the invariant, and the algorithm stops being a trivia question and becomes what it always was: one of the most reliable tools in the box.
+
+<ToolBox tools={[{name:'Line Sorter', href:'https://meridianparagon.com/line-sorter', note:'Sort lines first, the precondition every binary search depends on'}, {name:'Remove Duplicate Lines', href:'https://meridianparagon.com/remove-duplicate-lines', note:'Deduplicate sorted data before counting ranges and duplicates'}, {name:'Binary Hex Text Converter', href:'https://meridianparagon.com/binary-hex-text-converter', note:'Move between binary, hex, and text representations'}, {name:'Text to Binary Converter', href:'https://meridianparagon.com/text-to-binary-converter', note:'See how text is represented in binary underneath the search'}, {name:'Number Base Converter', href:'https://meridianparagon.com/number-base-converter', note:'Convert indices and values between decimal, binary, and hex'}]} />

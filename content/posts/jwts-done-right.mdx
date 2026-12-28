@@ -1,0 +1,104 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# JWTs Done Right: Tokens, Signatures, and the Security Mistakes to Avoid
+
+JSON Web Tokens are everywhere: API authentication, single sign-on, password reset links, service-to-service calls, and the session layer of half the web applications shipped in the last decade. The format, standardized as RFC 7519, is genuinely elegant — a compact, self-contained string that carries claims about a user and a cryptographic signature proving those claims were issued by someone holding the right key. A server can verify a JWT without a database lookup, which makes it a natural fit for stateless APIs and distributed systems.
+
+That elegance is also the trap. A JWT is not encryption, not a session, and not a security system by itself; it is a signed envelope. Most real-world JWT incidents are not exotic cryptographic breaks but ordinary engineering mistakes: accepting the wrong algorithm, trusting claims before verifying the signature, storing tokens where any script can read them, issuing tokens that live for weeks and cannot be revoked, or putting secrets in a payload anyone can decode. This article explains how JWTs actually work, where they fit, and the specific mistakes that turn a sound standard into a breach — along with the practices that keep them safe.
+
+<KeyTakeaways items={["A JWT is signed, not encrypted: anyone holding the token can read its payload, so never put secrets in claims.", "Verification means checking the signature with a pinned algorithm and key, then validating expiry, issuer, and audience — in that order.", "Short-lived access tokens plus rotating refresh tokens limit damage; long-lived, irrevocable tokens are the most common design failure.", "Store browser tokens in HttpOnly, Secure, SameSite cookies when possible; localStorage exposes them to any XSS bug.", "JWTs shine for stateless APIs and federation, but server-side sessions remain simpler and safer for many ordinary web apps."]} />
+
+## Anatomy of a token: header, payload, signature
+
+A JWT in its common compact form is three Base64URL-encoded segments separated by dots. The header declares the signing algorithm and token type, and often a key ID, `kid`, that tells the verifier which key signed it. The payload carries claims: registered claims defined by the standard, such as `sub` (subject, usually the user ID), `iss` (issuer), `aud` (audience, the service the token is meant for), `exp` (expiry time), `iat` (issued-at time), and `jti` (a unique token ID), plus any custom claims the issuer adds, like roles or a tenant ID. The signature is computed over the first two segments exactly as transmitted, so changing a single character of the payload invalidates it.
+
+```text
+eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImtleS0yMDI2LTEifQ
+.eyJzdWIiOiJ1c2VyXzQyIiwiaXNzIjoiaHR0cHM6Ly9hdXRoLmV4YW1wbGUuY29t
+IiwiYXVkIjoiYXBpIiwiZXhwIjoxNzY3MjAwMDAwLCJpYXQiOjE3NjcxOTk3MDB9
+.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
+```
+
+Decoding the first two segments requires no key at all — Base64URL is an encoding, not a cipher. Paste any JWT into a decoder and the claims are plain JSON. This single fact drives several rules. Never put passwords, API keys, personal data you would not print in a log, or anything sensitive in the payload. Do not treat the presence of a claim as proof of anything until the signature verifies. And remember that tokens get logged, pasted into bug reports, and stored in browser history, so their contents should be boring.
+
+The signature is where security lives. With HMAC algorithms such as HS256, the same shared secret signs and verifies, which works when one trusted service does both. With asymmetric algorithms such as RS256 or ES256, a private key signs and a public key verifies, which is what you want when many services must verify tokens but only an identity provider should issue them. Public keys are typically published as a JWKS — a JSON Web Key Set — at a well-known URL, so verifiers can fetch and cache them and survive key rotation.
+
+| Algorithm family | Keys | Typical use | Main risk |
+| --- | --- | --- | --- |
+| HS256 (HMAC) | One shared secret | Single service signs and verifies | Secret leaks anywhere compromise everything; weak secrets can be brute-forced offline |
+| RS256 (RSA) | Private signs, public verifies | Identity provider issues, many APIs verify | Algorithm confusion if a verifier accepts HS256 with the public key as the HMAC secret |
+| ES256 (ECDSA) | Private signs, public verifies | Modern federation, smaller keys and signatures | Implementation quality matters; library support must be solid |
+| EdDSA (Ed25519) | Private signs, public verifies | New systems wanting fast, misuse-resistant signatures | Fewer legacy libraries support it |
+
+## Verification is a checklist, not a library call
+
+Calling a library's verify function is necessary but not sufficient. A correct verification pipeline rejects a token unless every step passes, and the order matters: establish that the token is authentic before trusting anything inside it, including which key to use beyond a safe lookup.
+
+First, pin the algorithm. Your verifier should accept exactly the algorithm or algorithms you configured — never whatever the token header asks for. The classic attacks here are `alg: none`, where an attacker strips the signature and sets the algorithm to none, and algorithm confusion, where a token signed with HMAC using the server's RSA public key as the secret is accepted by a verifier that lets the header choose. Both are defeated by an allowlist: if the header says anything other than, say, RS256, reject before doing cryptographic work.
+
+Second, select the key safely. The `kid` header is attacker-controlled input. Use it only as a lookup key into your own trusted key set, never as a file path, a database query fragment, or a URL to fetch. Historical vulnerabilities have turned a crafted `kid` into directory traversal or SQL injection. When keys come from a JWKS endpoint, fetch it over HTTPS from the issuer you configured, cache it, and refresh on an unknown `kid` with rate limits so attackers cannot force endless fetches.
+
+Third, validate the claims. Check `exp` against the current time with a small clock-skew allowance, typically 30 to 60 seconds, and reject expired tokens without exception. Check `iss` equals your expected issuer exactly, and `aud` includes your service; a token minted for a different application — perhaps a low-security internal tool — must not open your API. If you use `nbf` (not before), enforce it. Then, and only then, use `sub` and authorization claims to decide what the caller may do, remembering that authentication (who this is) and authorization (what they may do) are separate questions, and a valid token for a deleted or suspended account should still fail an authorization check.
+
+```js
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+const jwks = createRemoteJWKSet(
+  new URL('https://auth.example.com/.well-known/jwks.json'),
+);
+
+async function authenticate(req) {
+  const token = req.headers.authorization?.replace('Bearer ', '');
+  const { payload } = await jwtVerify(token, jwks, {
+    algorithms: ['RS256'],              // pinned: header cannot choose
+    issuer: 'https://auth.example.com', // exact match
+    audience: 'api',                    // token must be meant for us
+    clockTolerance: 30,                 // seconds of skew, no more
+  });
+  return payload.sub;
+}
+```
+
+<Callout title="Decoding is not verifying">
+Many JWT libraries expose a decode function that parses claims without checking the signature. Using it for anything security-relevant — reading a user ID, checking a role, deciding a tenant — means trusting attacker-written JSON. Decode is for debugging and display; verify is for decisions. If a code review finds decode on an authorization path, treat it as a vulnerability until proven otherwise.
+</Callout>
+
+## Lifetime, refresh tokens, and the revocation problem
+
+The deepest design tension with JWTs is revocation. A self-contained token is valid until it expires, by construction; there is no central list to strike it from. If a token leaks — from a log file, a compromised device, a malicious browser extension — whoever holds it is the user until `exp`. That is why access tokens should be short-lived: five to fifteen minutes is a common range for sensitive APIs, and an hour is already generous. Short lifetimes convert a leak from a catastrophe into a brief window.
+
+Usability then comes from refresh tokens: long-lived credentials used only to obtain new access tokens. Refresh tokens should be opaque random strings rather than JWTs, stored server-side as hashes, and rotated on every use — each refresh returns a new refresh token and invalidates the old one. Rotation gives you theft detection for free: if an already-rotated token is presented again, either the client or an attacker is replaying, and the safe response is to revoke the entire token family and force a fresh login. This pattern, described in the OAuth 2.0 Security Best Current Practice, is how serious identity providers reconcile stateless access tokens with the ability to cut off access.
+
+Where immediate revocation is a hard requirement — an administrator disabling a compromised account, a user signing out everywhere after a password change — pure statelessness has to give a little. Options include a denylist of revoked `jti` values checked on each request (small, because entries expire with the token), a per-user token version claim compared against a stored value, or simply checking account status in a cache. Each reintroduces a lookup, but a fast cache read is still far cheaper than the session store JWTs were meant to avoid, and it is the honest price of control.
+
+| Design choice | Lifetime | Revocable? | Notes |
+| --- | --- | --- | --- |
+| Access token (JWT) | 5–15 minutes | Not really; wait for expiry | Sent on every API call; keep claims minimal |
+| Refresh token (opaque) | Days to weeks | Yes, server-side | Rotate on each use; reuse of an old one revokes the family |
+| Denylist by `jti` | Until token expiry | Yes, per token | Small store; only for exceptional revocations |
+| Token version per user | Until changed | Yes, all tokens at once | One integer comparison; good for password changes |
+
+## Where the token lives: storage in the browser
+
+For browser applications, token storage is a genuine trade-off between two attack classes. Tokens in `localStorage` or `sessionStorage` are readable by any JavaScript running on the page, so a single cross-site scripting flaw — in your code or any dependency — hands attackers a token they can replay from anywhere until it expires. Tokens in cookies can be marked `HttpOnly`, which hides them from JavaScript entirely, but cookies are sent automatically, which reopens cross-site request forgery. The modern resolution is an `HttpOnly`, `Secure`, `SameSite=Lax` (or `Strict` where feasible) cookie for the refresh token, short-lived access tokens kept in memory, and CSRF defenses — SameSite plus, for sensitive actions, an anti-CSRF token or a custom header check — on state-changing requests.
+
+Two more transport rules are non-negotiable. Tokens travel only over HTTPS; a bearer token on plain HTTP is a credential broadcast to the network. And tokens belong in the `Authorization` header or a cookie, never in a URL query string, where they land in server logs, analytics, referrer headers, and browser history. The name "bearer" is the warning: whoever bears it, owns it.
+
+## Issuing tokens well: keys, claims, and scope
+
+On the issuing side, key management decides whether the rest matters. HMAC secrets must be long, random, and generated by a CSPRNG — at least 256 bits for HS256 — because a captured token lets an attacker brute-force a weak secret offline at full speed, with no rate limit to stop them. Asymmetric private keys belong in a KMS or HSM where possible, never in source code, environment files committed to a repository, or container images. Rotate keys on a schedule and on suspicion: publish the new public key in the JWKS alongside the old, start signing with the new `kid`, and retire the old key after the longest token lifetime has passed. Rotation that has never been rehearsed will not work during an incident.
+
+Claims should be minimal and purposeful. Put the subject, issuer, audience, times, and the authorization facts the verifier genuinely needs — scopes or roles — and resist stuffing the token with profile data that goes stale, inflates every request, and leaks into logs. Prefer scopes that name permissions (`orders:read`) over a single all-powerful role, and scope tokens to one audience so a token for a reporting service cannot be replayed against a payments API. For service-to-service calls, the same discipline applies with client credentials: each service gets its own identity, its own narrow scopes, and short-lived tokens, so a compromised worker cannot impersonate the whole platform.
+
+<Callout title="Common trap" tone="orange">
+The most dangerous JWT is the convenient one: a thirty-day expiry, every permission the user has, stored in localStorage, signed with a secret that is also in the frontend repository's history. Each choice is understandable in isolation; together they mean one XSS bug or one leaked log line is a month-long, full-account compromise with no revocation switch. Shorten the lifetime, narrow the scope, and keep a way to cut access — before an incident makes the argument for you.
+</Callout>
+
+## When not to use a JWT
+
+JWTs earn their keep where stateless verification across services matters: APIs consumed by many clients, federation between organizations, microservices that should not all share a session database. For a single web application with a server that already has a database, a classic opaque session cookie — a random ID pointing at server-side state — is often the safer default: instantly revocable, no claims to leak, no algorithm to confuse, and no temptation to skip the lookup. The honest comparison is not old versus new but where you want state and control to live. Choosing JWTs means accepting expiry as your main revocation mechanism and engineering around it with refresh rotation and short lifetimes; choosing sessions means accepting a lookup on each request. Both are respectable. The failures come from choosing JWTs for fashion and then bolting on a denylist, a session table, and a token-version check until you have rebuilt sessions, badly, inside a token.
+
+Done right, a JWT is a small, sharp tool: signed with a well-kept key, verified against a pinned algorithm and strict claim checks, scoped narrowly, alive briefly, and refreshed through a revocable channel. Treat the payload as public, the signature as the only proof, and the lifetime as your blast radius, and the format's elegance works for you instead of against you.
+
+<ToolBox tools={[{name:'JWT Decoder', href:'https://meridianparagon.com/jwt-decoder', note:'Inspect a token header and claims to see exactly what it carries'}, {name:'HMAC Generator', href:'https://meridianparagon.com/hmac-generator', note:'See how HMAC signing works with a secret key'}, {name:'Random String Generator', href:'https://meridianparagon.com/random-string-generator', note:'Generate long random secrets and refresh-token values'}, {name:'Basic Auth Header Generator', href:'https://meridianparagon.com/basic-auth-header-generator', note:'Compare bearer tokens with classic Authorization headers'}, {name:'HTTP Status Code Reference', href:'https://meridianparagon.com/http-status-code-reference', note:'Return the right 401 and 403 responses for bad tokens'}]} />
