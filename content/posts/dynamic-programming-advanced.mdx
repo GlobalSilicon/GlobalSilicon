@@ -1,0 +1,115 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Dynamic Programming Advanced: Bitmask DP, Digit DP, and Optimization Tricks
+
+Basic dynamic programming teaches you to spot overlapping subproblems, define a state, and fill a table. Advanced dynamic programming begins where that recipe stops being enough: when the state itself is a set, when the input is a bound like 10^18 and the answer is a count of numbers satisfying a property, or when the naive transition is correct but far too slow and the structure of the cost function must be exploited to make it feasible. This article assumes the standard patterns — linear DP, knapsack, grids, intervals, state machines — and goes beyond them into the three families that separate competent DP practitioners from strong ones: bitmask DP over subsets, digit DP over numeric ranges, and the optimization toolbox of monotone queues, divide-and-conquer optimization, Knuth optimization, convex hull tricks, and DP with monotone matrix structure.
+
+The unifying theme is state compression and transition acceleration. Bitmask DP compresses a set into an integer so that "which elements have been used" becomes an array index. Digit DP compresses a range of up to 10^18 numbers into a walk over at most 19 positions with a handful of flags. Optimization tricks compress the transition: instead of trying every predecessor, they prove that the best predecessor moves monotonically, or that the cost function has quadrangle structure, and use that proof to skip work safely. Each family rewards the same habit — look at the structure before writing loops — and punishes the same sin, which is coding the brute force and hoping the constraints are kind.
+
+<KeyTakeaways items={["Bitmask DP turns a subset into an integer index; with n up to about 20, 2^n states are feasible, and iterating submasks costs 3^n total.", "The traveling salesman problem is the canonical bitmask DP: dp[mask][last] in O(n^2 2^n) replaces the O(n!) brute force.", "Digit DP counts numbers up to a huge bound by walking digits with tight and started flags plus whatever property state the problem needs.", "Counting in a range [L, R] is always F(R) minus F(L - 1); leading zeros are the classic digit DP trap and deserve explicit handling.", "Monotone queue, divide-and-conquer, and Knuth optimizations each need a monotonicity or quadrangle condition — verify it, never assume it.", "Convex hull trick accelerates transitions of the form dp[i] = min over j of (m_j * x_i + b_j) when slopes or queries are sorted."]} />
+
+## Bitmask DP: when the state is a set
+
+Many hard problems ask for the best way to process a collection of items where the order matters and the only thing you need to remember is which items are already done. If there are n items and n is at most about 20, the set of completed items can be encoded as an n-bit mask, giving 2^n states — about a million for n = 20, which is comfortable, and about 16 million for n = 24, which is the practical edge. The mask is not just an encoding trick; bit operations make transitions cheap. Testing whether item i is used is a single AND, adding it is a single OR, removing it is an XOR or AND-NOT, and counting used items is a population count instruction. The state space is exponential, but every operation inside it is nearly free.
+
+The canonical example is the traveling salesman problem. Held and Karp showed in 1962 that TSP can be solved in O(n^2 2^n) time: dp[mask][last] is the shortest route that starts at the depot, visits exactly the cities in mask, and ends at last. The transition tries every previous city prev in mask, extending dp[mask without last][prev] by the distance from prev to last. For n = 20 that is roughly 400 million transitions in the worst case — heavy but feasible in optimized code — versus 20! orderings, which is not feasible at all. The same skeleton solves assignment problems (dp[mask] where the number of set bits tells you which worker is next), minimum path cover variants, scheduling with precedence constraints where a job may only be added when its prerequisites are inside the mask, and set-partition problems where dp[mask] combines optimal solutions over submasks.
+
+```python
+# Held-Karp TSP: dp[mask][last], n cities, dist matrix
+INF = float('inf')
+dp = [[INF] * n for _ in range(1 << n)]
+dp[1][0] = 0  # start at city 0, mask = {0}
+for mask in range(1 << n):
+    for last in range(n):
+        cur = dp[mask][last]
+        if cur == INF or not (mask >> last) & 1:
+            continue
+        for nxt in range(n):
+            if (mask >> nxt) & 1:
+                continue
+            nmask = mask | (1 << nxt)
+            if cur + dist[last][nxt] < dp[nmask][nxt]:
+                dp[nmask][nxt] = cur + dist[last][nxt]
+answer = min(dp[(1 << n) - 1][last] + dist[last][0]
+             for last in range(1, n))
+```
+
+Three refinements matter in practice. First, memory: dp[mask][last] for n = 22 is about 92 million entries, so use flat arrays, 32-bit integers where costs allow, and iterate masks in increasing order so transitions always move to larger masks. Second, submask enumeration: problems that split a set into two parts iterate sub = mask; sub = (sub - 1) and mask, and the total work over all masks is 3^n, because each element is in the submask, in the remainder, or in neither. For n = 16 that is about 43 million iterations; for n = 20 it is 3.4 billion and too much, which is why meet-in-the-middle and SOS DP exist. Third, SOS DP — sum over subsets — computes for every mask the aggregate over all its submasks in O(n 2^n) by iterating bits one at a time, replacing the 3^n enumeration whenever the transition only needs subset aggregates. Recognizing when a problem is SOS-shaped is one of the highest-value pattern matches in advanced DP.
+
+Profile DP, sometimes called plug DP, extends the mask idea to grids: when tiling a board with dominoes or counting Hamiltonian paths on a grid, the state is a mask describing which cells in the current frontier are already occupied, and the DP sweeps cell by cell. The width of the board becomes the exponent, so a board of width 10 has 1024 mask states per cell. It is the same idea as subset DP with a sliding window, and it is the standard tool for tiling counts, grid Hamiltonian cycles, and connectivity-constrained placements.
+
+<Callout title="Check the exponent before you code">
+Bitmask DP feasibility is decided by n alone: 2^20 is a million, 2^25 is 33 million, 2^30 is a billion. If n is 30 and the problem smells like subset DP, look for meet-in-the-middle (split into two halves of 15), branch and bound, or a smarter state. Writing the DP first and discovering the state count later is how solutions die in the last ten minutes.
+</Callout>
+
+## Digit DP: counting numbers with properties
+
+Digit DP answers questions of the form: how many integers between L and R satisfy some property of their decimal representation — containing no digit 7, having digit sum divisible by 9, being a palindrome-like structure, avoiding a pattern, having an even number of zeros, and so on. The bound can be as large as 10^18 or even given as a string of a thousand digits, so iterating over the range is impossible. Instead, we count numbers from 0 to X by walking the digits of X from most to least significant, building a candidate number digit by digit, and tracking a small state.
+
+The skeleton has two flags that appear in almost every digit DP. The tight flag records whether the prefix built so far equals the prefix of X; if it does, the next digit is capped by X's digit at this position, and if it does not, the next digit is free from 0 to 9. The started flag records whether any non-leading-zero digit has been placed, which matters whenever the property treats leading zeros differently from real zeros — counting numbers containing the digit 0 is the classic trap, because 007 does not contain a zero in any meaningful sense. On top of these flags sits the property state: current digit sum modulo k, last digit placed, count of a particular digit capped at some limit, an automaton state for pattern avoidance built with the KMP failure function, or a comparison flag when the property involves another bound.
+
+```python
+from functools import lru_cache
+
+def count_upto(X: str) -> int:
+    # Count numbers in [0, X] whose digit sum is divisible by 9,
+    # excluding 0 itself. Tight is handled by recursion structure.
+    digits = list(map(int, X))
+    @lru_cache(maxsize=None)
+    def go(pos: int, mod: int, started: bool, tight: bool) -> int:
+        if pos == len(digits):
+            return 1 if started and mod == 0 else 0
+        limit = digits[pos] if tight else 9
+        total = 0
+        for d in range(limit + 1):
+            total += go(pos + 1,
+                        (mod + d) % 9 if (started or d) else 0,
+                        started or d != 0,
+                        tight and d == limit)
+        return total
+    return go(0, 0, False, True)
+
+def count_range(L: int, R: int) -> int:
+    return count_upto(str(R)) - count_upto(str(L - 1))
+```
+
+The state count is positions times property states times a small constant — for a 19-digit bound and a modulo-9 state, a few hundred states — so digit DP turns an astronomically large range into a trivial computation. The craft is in designing the property state so it is both sufficient and small. Counting numbers with no repeated digit needs a mask of used digits: 2^10 = 1024 states times positions, still fine, and a nice meeting point of bitmask and digit DP. Counting numbers where adjacent digits differ by at most one needs only the last digit. Properties involving the number's value modulo k need the running remainder, updated as (rem * 10 + d) mod k, which combines with digit-sum conditions by taking the product of both moduli. When the property is "the representation avoids substring S", the state is the length of the longest prefix of S matched as a suffix — exactly the KMP automaton — and digit DP becomes counting walks on an automaton with a tight constraint.
+
+Two extensions are worth knowing. Digit DP generalizes to any base, and base-2 digit DP over bits is the standard way to count numbers up to X with constraints on popcount or bit patterns. And when the bound is enormous — a thousand digits given as a string — the same recursion works unchanged, because positions are just string length; only the tight path is long, and memoization collapses everything off it. If you want to sanity-check a digit DP against brute force on small ranges, it helps to [tidy up the test harness code](https://meridianparagon.com/code-beautifier) before comparing outputs, and to [diff the expected and actual result files](https://meridianparagon.com/text-diff) so the first mismatching bound is obvious instead of buried. Both are in the free [developer tools](https://meridianparagon.com/category/dev-tools) collection on MeridianParagon.
+
+| Technique | State | Complexity | Use when |
+| --- | --- | --- | --- |
+| Bitmask DP | mask, maybe last | O(n^2 2^n) | n at most ~20, order or subset structure |
+| SOS DP | mask | O(n 2^n) | Aggregate over all submasks needed |
+| Digit DP | pos, tight, started, property | O(digits x states x 10) | Counting numbers up to a huge bound |
+| Monotone queue | dp[i], sliding window min | O(n) | Transition over a sliding window |
+| Divide and conquer opt | dp layer, opt range | O(k n log n) | Quadrangle inequality, monotone opt |
+| Knuth optimization | dp[i][j], opt[i][j] | O(n^2) | Interval DP with quadrangle cost |
+| Convex hull trick | lines, query x | O((n + q) log n) | dp[i] = min over j of m_j x_i + b_j |
+
+## Optimization tricks: making transitions cheap
+
+The second half of advanced DP is recognizing when a transition that looks quadratic can be done faster because of structure. The simplest case is the monotone queue: dp[i] depends on the minimum of dp[j] plus something over j in a sliding window, as in bounded knapsack with monotone queue optimization or DP with a penalty for jumps of limited length. Maintaining a deque of candidates in increasing value order gives each index one insertion and one removal, turning O(nk) into O(n). The bounded knapsack version, grouping items by remainder modulo the item weight, is the classic application and drops a factor of the copy count.
+
+Divide-and-conquer DP optimization applies to layered DP of the form dp[k][i] = min over j < i of dp[k-1][j] + cost(j+1, i), when the argmin is monotone: opt[k][i] is at most opt[k][i+1]. This holds when cost satisfies the quadrangle inequality (the Monge property), which is true for many natural costs such as squared distance, variance-like penalties, and costs based on counts of distinct elements with the right structure. Given monotonicity, computing dp[k][mid] only searches j between opt of its neighbors, and the whole layer costs O(n log n) evaluations of cost — or O(n) with careful accounting — instead of O(n^2). The discipline is to verify monotonicity, either by proving the quadrangle inequality for your cost or, in contest settings, by testing the argmin pattern on random small cases before trusting it.
+
+Knuth optimization is the interval-DP sibling: for dp[i][j] = min over k of dp[i][k] + dp[k][j] + C[i][j], if C satisfies the quadrangle inequality and monotonicity (C[a][c] + C[b][d] at most C[a][d] + C[b][c] for a at most b at most c at most d, and C[b][c] at most C[a][d]), then opt[i][j-1] at most opt[i][j] at most opt[i+1][j], and the total complexity falls from O(n^3) to O(n^2). Optimal binary search tree and stone-merging variants are the textbook cases. The conditions are checkable, and checking them is not optional: applying Knuth where the quadrangle inequality fails produces wrong answers that pass small tests.
+
+Convex hull trick handles transitions that are linear in a query value: dp[i] = min over j of (m_j * x_i + b_j) + c_i, where each predecessor j contributes a line with slope m_j and intercept b_j. The lower envelope of lines is convex, so queries can be answered with binary search, or in amortized O(1) with a moving pointer when slopes are inserted in order and x_i is monotone. This pattern appears in DP with quadratic costs — expanding (x_i - x_j)^2 produces a term linear in x_i with coefficient depending on x_j — and in batch scheduling and IOI-style problems. Li Chao segment trees generalize the trick to arbitrary insertion and query order at O(log C) per operation, trading a constant factor for freedom from monotonicity assumptions.
+
+<Callout title="Optimization without a proof is a bug with good performance" tone="orange">
+Every trick in this section rests on a condition: a sliding window that truly slides, an argmin that truly moves monotonically, a cost that truly satisfies the quadrangle inequality. The failure mode is silent wrong answers on large inputs after passing every small test. Verify the condition on paper or with randomized brute-force comparison before you ship the optimized version.
+</Callout>
+
+## Putting it together: a working method
+
+Faced with a hard DP problem, the advanced workflow is a sequence of questions. What must the state remember, and can that memory be compressed — a set into a mask, a range into digit positions, a history into an automaton state? How many states are there really, with constants, and does that fit the time and memory limits with room to spare? What does the transition cost, and does its structure — sliding window, monotone argmin, linear form, subset aggregate — admit one of the standard accelerations? And finally, how will you verify it: brute force on small random inputs against the naive implementation is not a nicety, it is the method that makes aggressive optimization safe.
+
+It is also worth knowing when DP is the wrong tool. If the state graph has cycles and you need shortest paths, that is Dijkstra or Bellman-Ford territory, with DP as the special case on a DAG. If n is 10^5 and the transition is arbitrary, no optimization trick will save a quadratic DP; the problem wants a greedy, a data structure, or a different decomposition. Advanced DP is as much about recognizing its boundary as about pushing inside it.
+
+## Conclusion
+
+Bitmask DP, digit DP, and transition optimization share one idea: structure, once recognized, is worth orders of magnitude. A subset becomes an integer and TSP falls from factorial to n^2 2^n. A range of 10^18 numbers becomes nineteen positions and a few flags. A quadratic transition becomes linear or n log n once monotonicity or convexity is proved. None of these techniques is magic; each is a precise statement about what the state must remember or how the best predecessor behaves. Master the conditions as carefully as the code, verify against brute force, and problems that looked intractable become exercises in choosing the right compression.
+
+<ToolBox tools={[{name:'Code Beautifier', href:'https://meridianparagon.com/code-beautifier', note:'Format DP implementations before reviewing transitions and base cases'}, {name:'Text Diff', href:'https://meridianparagon.com/text-diff', note:'Compare brute-force and optimized outputs on randomized small tests'}, {name:'Word Counter', href:'https://meridianparagon.com/word-counter', note:'Check editorial or solution write-ups against length targets'}, {name:'Base64 Encoder', href:'https://meridianparagon.com/base64-encoder', note:'Encode test data blobs when sharing failing cases'}, {name:'JSON Formatter', href:'https://meridianparagon.com/json-formatter', note:'Pretty-print structured test inputs for DP harnesses'}]} />

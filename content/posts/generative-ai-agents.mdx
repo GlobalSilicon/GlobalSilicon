@@ -1,0 +1,132 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Generative AI Agents: Planning, Tools, Memory, and Autonomy
+
+A chatbot answers. An agent acts. That single difference — between producing text about a task and actually carrying the task through a sequence of steps in the real world — is why generative AI agents have become the most argued-about idea in applied artificial intelligence. Give a large language model a goal, a set of tools it may call, some memory of what has already happened, and permission to loop until the goal is met or a budget runs out, and you have something that feels qualitatively different from a prompt-and-response interface. It can research a question across sources, write and run code, file a ticket, reconcile a spreadsheet, or investigate why a deployment failed — and it can also wander, hallucinate a plan, call the wrong tool with confident arguments, and spend real money doing it.
+
+This article is a systems view of agents. We will define what an agent actually is in engineering terms, then take apart its four load-bearing components: planning, tool use, memory, and autonomy controls. We will look at the classic reasoning loops that emerged from research, the failure modes that appear only when a model acts over many steps, the evaluation problem that makes agents hard to ship responsibly, and a pragmatic architecture for building agents that are useful without being ungovernable. The goal is not hype in either direction. Agents are neither magic employees nor mere autocomplete with a loop around it; they are a design pattern with specific strengths, specific costs, and specific risks that reward careful engineering.
+
+<KeyTakeaways items={["An agent is a loop: a model that plans, calls tools, observes results, updates memory, and decides whether to continue, stop, or ask for help.", "Planning quality, not raw model size, usually determines whether a long task succeeds; decomposition and replanning matter more than a perfect first plan.", "Tools are the agent's hands, and their schemas, permissions, and error messages are part of the prompt whether you design them or not.", "Memory comes in tiers — working context, episodic records, semantic stores, and procedural instructions — each with different retrieval and staleness risks.", "Autonomy is a dial, not a switch: budgets, approval gates, sandboxes, and audit trails let you grant exactly as much freedom as the task earns.", "Evaluation must measure end-to-end task success, cost, and safety over many runs, because single demos hide variance that production will find."]} />
+
+## What makes something an agent?
+
+Definitions vary, but a useful engineering definition has four parts. First, there is a goal stated at a higher level than a single instruction: not "write this function" but "fix the failing tests in this repository." Second, there is a policy — in modern systems, a language model — that decides the next action based on the current state. Third, there are actions that affect an environment beyond the conversation: calling an API, running code, querying a database, sending a message, moving a file. Fourth, there is a loop with termination conditions: the system observes the results of its actions and continues until the goal is achieved, a step or cost budget is exhausted, or a human intervenes.
+
+Notice what this definition excludes. A retrieval-augmented chatbot that answers questions from documents is not an agent, however good it is, because it takes no actions and runs no loop. A fixed workflow that calls a model at three predetermined points is automation with AI inside, which is often the right design, but it is not agentic because the model does not choose the path. The distinction matters because agency is where both the value and the risk live. A fixed workflow fails in predictable places. An agent can route around obstacles a workflow designer never anticipated — and can also route around safeguards a workflow designer assumed were structural.
+
+It also helps to separate agents from the older tradition of AI agents in reinforcement learning and robotics. Those agents learned policies from reward signals in simulated or physical environments. Generative AI agents instead borrow a policy from a pretrained language model and steer it with instructions, examples, and tool descriptions. That borrowing is the breakthrough and the limitation in one: the model arrives with enormous prior knowledge about how tasks are usually decomposed, but it was never trained to be accountable for outcomes over long horizons. Everything in agent engineering is, in some sense, scaffolding around that gap.
+
+## The core loop: reason, act, observe
+
+Most production agents descend, conceptually, from a small family of research patterns. The best known is ReAct, which interleaves reasoning traces with actions: the model thinks about what to do, emits a tool call, receives an observation, and thinks again. Chain-of-thought prompting showed that letting a model reason in words before answering improves multi-step problems; ReAct showed that grounding that reasoning in real observations — search results, calculator outputs, database rows — reduces hallucination because the model can check itself against the world. Reflexion added a verbal self-critique step, where the agent reviews a failed attempt, writes down what went wrong, and carries that lesson into the next try. Tree-of-thoughts methods explore multiple candidate plans in parallel and score them before committing.
+
+In production, these ideas usually collapse into a pragmatic loop with explicit state:
+
+```python
+state = {"goal": goal, "history": [], "budget": Budget(steps=40, dollars=2.0)}
+
+while not state["budget"].exhausted():
+    decision = model.decide(
+        instructions=SYSTEM_PROMPT,
+        goal=state["goal"],
+        history=state["history"],
+        tools=TOOL_SCHEMAS,
+    )
+    if decision.type == "finish":
+        return decision.answer
+    if decision.type == "ask_human":
+        return escalate(decision.question, state)
+    result = execute_tool(decision.tool, decision.arguments)  # sandboxed, logged
+    state["history"].append({"action": decision, "observation": result})
+    state["budget"].charge(decision, result)
+
+return escalate("Budget exhausted before completion", state)
+```
+
+Three details in that sketch carry most of the engineering weight. The budget is explicit, because an agent without a stopping rule will happily spend your money exploring. Every action and observation is recorded, because debugging an agent without a full trace is guesswork. And escalation is a first-class outcome, not an exception: an agent that knows when to ask is worth far more than one that always produces an answer. Teams that skip these three and go straight to clever prompts tend to rediscover them during their first incident review.
+
+## Planning: decomposition beats prophecy
+
+Ask a model for a complete plan for a complex task and it will produce something that reads beautifully and survives contact with reality poorly. Steps will assume data that does not exist, skip dependencies, and order operations in ways that only make sense in a tutorial. This is not a reason to abandon planning; it is a reason to plan at the right grain and to replan as evidence arrives.
+
+Effective agent planning usually has two layers. The outer layer is a coarse decomposition: three to seven milestones that define what done looks like, generated up front and revised only when something fundamental changes. The inner layer is tactical: given the current milestone and the latest observation, what is the single next action? Keeping the inner decision small is what makes agents robust. A model choosing one next step with fresh evidence is far more reliable than a model executing step fourteen of a plan written before any evidence existed.
+
+Decomposition also creates natural checkpoints. If the milestones are "gather the data," "analyze it," "draft the report," and "verify the numbers," then a human or a verifier model can inspect the output of each stage, and a failure in stage three does not invalidate stages one and two. This is the same reason software teams break work into pull requests instead of month-long branches: smaller units of progress are reviewable, resumable, and cheaper to discard.
+
+There is a subtler point about plan representation. Plans kept only in the model's context window are fragile; they drift as the conversation grows, and the model may quietly forget a constraint from step two by step twenty. Plans written to a structured scratchpad — a task list with statuses, stored outside the prompt and re-injected each turn — survive. Many agent frameworks converged on exactly this: an explicit todo list the agent updates as it works. It looks almost too simple, but externalizing state is one of the oldest tricks in systems design, and it works here for the same reason it works everywhere else.
+
+| Planning style | How it works | Strength | Weakness |
+| --- | --- | --- | --- |
+| Single-shot plan | Full plan generated before acting | Cheap, easy to review up front | Brittle; ignores evidence gathered mid-task |
+| ReAct loop | One reason-act-observe step at a time | Adaptive, grounded in observations | Can wander without a global goal structure |
+| Hierarchical | Milestones above, tactical steps below | Reviewable checkpoints, resumable | More moving parts to design and test |
+| Search-based | Explore and score many candidate paths | Strong on puzzles and optimization | Expensive; needs a reliable scoring function |
+
+## Tools: the hands, and the attack surface
+
+An agent without tools is a poet. Tools are what let it read files, query APIs, run calculations, search the web, and change state in real systems. Modern models support structured tool calling: the developer declares each tool with a name, a description, and a JSON schema for its arguments, and the model emits calls that conform to the schema. This is a huge improvement over parsing free text, but it does not remove design responsibility — it relocates it into schema and description quality.
+
+Tool descriptions are prompts. A description that says "search" gives the model almost nothing; a description that says "search the internal wiki for policy documents; returns titles and snippets, not full text; use fetch_page to read a result" prevents a whole class of confused calls. Argument schemas should constrain what can be expressed: enums instead of free strings where the value set is known, required fields marked required, and formats validated before execution. When a call fails validation, the error message goes back into the model's context, so write errors for the model as carefully as you would write them for a new teammate: say what was wrong, what was expected, and what to try instead. Before wiring a tool into an agent, it is worth sanity-checking the payloads it will exchange — you can [format and validate a JSON tool payload](https://meridianparagon.com/json-formatter) to catch malformed structures early, and [summarize a long tool output](https://meridianparagon.com/text-summarizer) to see what a compressed observation would lose. Both sit in the free [AI tools](https://meridianparagon.com/category/ai-tools) collection on MeridianParagon.
+
+The harder tool-design questions are about power. Read-only tools are comparatively safe; write tools change the world. A sensible default is least privilege per task: an agent summarizing support tickets gets read access to tickets and nothing else, not the credentials of the service account that can also refund payments. Destructive or irreversible actions — deleting data, sending external messages, spending money — deserve approval gates, dry-run modes, or at minimum a confirmation step that shows a human exactly what will happen. Idempotency matters too: agents retry, and a tool that charges a card twice when called twice will eventually be called twice. Design tools so that repeating a call with the same idempotency key is safe, and say so in the description so the model knows retrying is acceptable.
+
+Tool count is its own problem. Offer a model five tools and it chooses well; offer it eighty and selection accuracy degrades, context fills with schemas, and similar tools get confused. The fixes are curation and hierarchy: expose the smallest toolset that covers the task, group related capabilities behind a few well-named tools with clear parameters, or let a router step select a relevant subset before the main loop begins. More capability is not the same as more competence.
+
+<Callout title="Every tool result is untrusted input">
+Tool outputs flow back into the model's context, which means anything a tool returns — a web page, a ticket comment, a document — can contain text that tries to instruct the agent. This is prompt injection through the environment, and it is the defining security problem of agents. Treat tool output as data, never as instructions; keep system instructions structurally separate; and require human approval for consequential actions regardless of what the context claims was authorized.
+</Callout>
+
+## Memory: four tiers, four failure modes
+
+"Memory" in agent discussions covers at least four different mechanisms, and confusing them produces systems that remember the wrong things confidently.
+
+Working memory is the context window itself: the instructions, the goal, the recent history of actions and observations. It is fast and exact, but finite. Long tasks overflow it, and naive truncation drops early constraints. The standard remedies are summarization of older history, structured state kept outside the prompt and re-injected, and observation compression — returning the five relevant rows from a query instead of five thousand.
+
+Episodic memory is a record of past episodes: previous runs, their traces, and their outcomes. It lets an agent avoid repeating a failed approach or reuse a successful one. The risk is overgeneralization — last month's workaround becomes this month's superstition — so episodic retrieval should carry timestamps, outcomes, and similarity scores, and the agent should treat retrieved episodes as hints, not orders.
+
+Semantic memory is stored knowledge: documents, facts, and embeddings in a vector database that the agent searches when it needs information. This is retrieval-augmented generation wearing an agent hat, and it inherits RAG's failure modes: stale documents, chunks retrieved out of context, and confident answers built on the nearest neighbor rather than the right source. Freshness metadata and source citations are not decorations; they are how a human audits what the agent believed.
+
+Procedural memory is the instructions themselves: system prompts, playbooks, checklists, and skills files that encode how work should be done. It is the most reliable tier because it is authored and reviewed by humans, and the most neglected, because teams keep trying to make the model infer procedures it should simply be told. When an agent makes the same mistake twice, the fix is usually procedural: write the rule down where the agent will read it every time.
+
+A practical memory architecture combines all four with explicit write policies. Not everything deserves to be remembered. Agents that write every observation into long-term memory build a landfill that retrieval then has to search. Decide what gets stored — decisions, outcomes, verified facts, user preferences stated explicitly — and what expires. Memory without forgetting is just accumulation, and accumulation eventually becomes misinformation with good indexing.
+
+## Autonomy: a dial with detents
+
+The most consequential design decision in any agent system is how much autonomy to grant, and the mature answer is that autonomy is graduated. At the lowest level, the model suggests and a human executes: drafting replies, proposing code changes. Next, the agent executes within a sandbox — a branch, a staging environment, a draft folder — and a human promotes the result. Higher still, the agent acts in production on bounded, reversible operations with full logging. Only at the top, for narrow and well-tested tasks, does the agent act unsupervised on consequential operations, and even there, budgets and kill switches remain.
+
+Each step up that ladder should be earned with evidence: measured success rates on representative tasks, observed failure modes, and a demonstrated ability to escalate instead of improvising. This is the same logic as progressive delivery in software deployment. You do not give a new service one hundred percent of traffic on day one; you do not give a new agent unsupervised write access on day one either.
+
+Budgets are the enforcement mechanism that makes autonomy safe to grant. Step budgets cap loops. Token and dollar budgets cap cost. Time budgets cap latency. Tool-specific budgets cap blast radius: at most three emails, at most one refund, no deletions at all. When a budget trips, the agent should stop cleanly and hand over its state — what it did, what it learned, what remains — rather than dying mid-action. A graceful handover turns a failure into a partial result a human can finish in minutes.
+
+Human-in-the-loop design deserves the same care as the agent itself. Approval requests that dump a wall of text get rubber-stamped; approval requests that show the proposed action, the reason, the expected effect, and a one-click reject get read. If approvals arrive too often, humans stop reviewing and the gate becomes theater. Tune the gate to fire on genuinely consequential or unusual actions, and let routine reversible work flow.
+
+<Callout title="Design for the demo-to-production gap" tone="orange">
+Agents demo beautifully because demos use clean inputs, short horizons, and a presenter who unconsciously steers. Production brings malformed data, ambiguous goals, tool outages, and users who phrase things adversarially. Before shipping, run your agent against fifty messy, realistic tasks and read every trace. The failures you find there are the product requirements you actually have.
+</Callout>
+
+## Where agents fail
+
+Long-horizon tasks compound error. If each step succeeds with ninety-five percent probability, a twenty-step task succeeds about thirty-six percent of the time. This arithmetic is the central fact of agent engineering, and everything else is a response to it: shorter horizons through decomposition, verification steps that catch errors before they compound, retries with different strategies, and checkpoints that let a human or a second model review progress. Anyone promising a fully autonomous agent for a fifty-step consequential workflow without verification is selling you that exponent.
+
+The recurring failure catalog is worth memorizing. Goal drift: the agent gradually optimizes for a nearby but wrong objective, especially when the original goal leaves the context window. Tool misuse: correct tool, wrong arguments; or a plausible tool chosen over the correct one. Hallucinated observations: the model narrates a result instead of waiting for one, common when tool results are slow or formatting is loose. Loop lock: repeating a failing action with minor variations because nothing in the state records that it already failed. Premature finish: declaring success because the output looks like success, without verifying against the goal. And context poisoning: a bad observation early — a wrong document, an injected instruction — steering everything after it.
+
+Each failure has a structural countermeasure, which is the encouraging part. Goal drift yields to re-injecting the goal and constraints every turn. Tool misuse yields to schema validation and better descriptions. Loop lock yields to explicit attempt history and a rule that the same call with the same arguments may not repeat. Premature finish yields to a verification step with its own checklist, ideally run by a separate model call that did not do the work and has no ego invested in it. Agents fail in patterned ways, and patterns can be engineered against.
+
+## Evaluation: the unglamorous superpower
+
+You cannot improve what you cannot measure, and agents resist measurement because their outputs are trajectories, not single answers. Serious evaluation therefore works at three levels. Outcome evaluation asks whether the task was completed correctly, judged by tests, state checks, or human review. Trajectory evaluation asks whether the path was sane: no redundant calls, no policy violations, escalation at the right moments. Cost evaluation asks what success costs in tokens, time, and human attention, because an agent that succeeds at ten times the price of the alternative has not actually won.
+
+Build an eval set the way you would build a test suite: representative tasks, edge cases, adversarial inputs, and regression cases from every production failure. Run it on every prompt, model, or tool change, because agent behavior is exquisitely sensitive to all three and improvements in one task routinely break another. Report success as a rate over many runs, never as a single anecdote; variance is a property of the system, and hiding it from yourself does not hide it from users.
+
+## A pragmatic architecture
+
+Pulling it together, a production agent that earns trust usually looks like this. A narrow, well-specified goal with explicit done criteria. A hierarchical plan with milestones and a persistent task list. A curated toolset with strict schemas, least-privilege credentials, idempotent writes, and approval gates on irreversible actions. Tiered memory with write policies and freshness metadata. Budgets on steps, cost, and time, with graceful handover on exhaustion. Full tracing of every decision, action, and observation. A verifier step before completion is declared. And an eval suite that runs in continuous integration, so changes are judged by evidence rather than vibes.
+
+None of this requires exotic technology. It requires treating the agent as a distributed system whose least reliable component happens to be a language model, and applying the same disciplines — contracts, budgets, observability, progressive rollout — that make other unreliable components safe to build on.
+
+## Conclusion
+
+Generative AI agents are best understood not as a new kind of mind but as a new kind of system: a language model in a loop, planning in milestones, acting through tools, remembering in tiers, and operating under autonomy controls that humans set and can revoke. Their power comes from flexibility — the ability to choose a path through a task that nobody scripted. Their danger comes from the same place. The teams that get durable value from agents will be the ones who respect the arithmetic of compounding error, design tools and memory as carefully as prompts, grant autonomy in increments backed by evaluation, and build the tracing and escalation paths before they need them. Do that, and an agent stops being a demo and becomes infrastructure: unglamorous, measurable, and genuinely useful.
+
+<ToolBox tools={[{name:'JSON Formatter', href:'https://meridianparagon.com/json-formatter', note:'Validate tool-call payloads and structured agent state before wiring them up'}, {name:'Text Summarizer', href:'https://meridianparagon.com/text-summarizer', note:'Prototype observation compression for long tool outputs'}, {name:'Word Counter', href:'https://meridianparagon.com/word-counter', note:'Check prompt and context sizes while designing agent memory'}, {name:'Regex Tester', href:'https://meridianparagon.com/regex-tester', note:'Test output-parsing patterns against real model responses'}, {name:'UUID Generator', href:'https://meridianparagon.com/uuid-generator', note:'Mint run and trace IDs for agent execution logs'}]} />
