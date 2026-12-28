@@ -124,9 +124,21 @@ Brand rule (Sakib 2026-12-28): brand posts carry MeridianParagon/meridianparagon
 99. ai-healthcare-imaging (Artificial Intelligence)
 100. gitops-argocd-guide (Software Engineering)
 
+## Done (batch 11, 2026-12-28) — 10 posts
+101. rust-ownership-deep-dive (Software Engineering)
+102. segment-trees-fenwick-trees (Computer Science)
+103. webauthn-passkeys-explained (Cybersecurity)
+104. small-language-models-on-device (Artificial Intelligence)
+105. cqrs-event-sourcing (Software Engineering)
+106. tailwind-css-architecture (Web Development)
+107. kafka-streams-flink (Software Engineering)
+108. backtracking-branch-and-bound (Computer Science)
+109. speech-to-speech-ai (Artificial Intelligence)
+110. terraform-modules-state (Software Engineering)
+
 ## Next batches (rotate 5 categories, demand-led)
-Batch 11: Rust Ownership Deep Dive; Segment Trees & Fenwick Trees; WebAuthn & Passkeys; Small Language Models on Device; CQRS & Event Sourcing; Tailwind CSS Architecture; Kafka Streams & Flink; Backtracking & Branch and Bound; Speech-to-Speech AI; Terraform Modules & State.
-Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 100/1000.
+Batch 12: Go Concurrency Patterns; Trie & Suffix Structures; Secrets Management & Vault; Multimodal RAG; Clean Architecture in Practice; Svelte & Signals; ClickHouse & OLAP; Approximation Algorithms; AI Code Assistants Internals; Ansible & Configuration Management.
+Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 110/1000.
 
 ## Tool-link rotation log
 Batch 1 tools used per post are recorded in each MDX ToolBox. Rotate; do not repeat same five.

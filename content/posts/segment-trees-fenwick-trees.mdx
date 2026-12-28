@@ -1,0 +1,165 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox, CompareTable } from '@/components/ArticleExtras';
+
+# Segment Trees and Fenwick Trees: Range Queries and Updates in Logarithmic Time
+
+Few problems recur as often in computing as this one: an array changes over time, and you must repeatedly answer questions about intervals of it. What is the sum of sales between day 40 and day 90, after yesterday's figures were corrected? What is the maximum temperature recorded in any sub-window of a sensor stream that keeps being revised? How many active users fall inside an age range that shifts as people sign up and leave? The naive answers are both unsatisfying. Scanning the interval for every query costs linear time, which collapses when queries number in the millions. Precomputing prefix sums makes queries constant time but makes every update linear, because changing one element invalidates every prefix after it. The interesting territory is the middle: data structures that make both operations logarithmic.
+
+Segment trees and Fenwick trees — also called binary indexed trees — are the two classic inhabitants of that middle ground. They look different, they have different strengths, and choosing between them is a genuine engineering decision rather than a matter of taste. The segment tree is the generalist: it handles almost any interval question you can define, including range updates with lazy propagation, at the cost of more memory and more code. The Fenwick tree is the specialist: a compact array and a few lines of bit arithmetic that answer prefix questions beautifully, but only for operations with an inverse. This article explains both from first principles, proves why their operations are logarithmic, works through implementations, and ends with guidance on which one your problem actually needs.
+
+<KeyTakeaways items={["Segment trees store an aggregate for every node of a binary partition of the array, answering any range query by combining O(log n) disjoint segments.", "Lazy propagation defers range updates at fully covered nodes, keeping both range update and range query at O(log n).", "Fenwick trees store partial sums indexed by the lowest set bit, answering prefix sums and point updates in O(log n) with O(n) memory and tiny constants.", "Fenwick trees require an invertible operation to turn prefix answers into range answers; segment trees work for min, max, and other non-invertible aggregates.", "Choose Fenwick for prefix sums and frequency counts; choose a segment tree for range minimum or maximum, range updates, or custom merge logic."]} />
+
+## The problem, stated precisely
+
+Fix an array of n elements. Two operations matter. A query asks for an aggregate over an interval: the sum, minimum, maximum, greatest common divisor, or any combination rule that merges two adjacent answers into one. An update changes the data: a point update sets or increments one position, while a range update adds a value to every position in an interval, or assigns them all. The design goal is to make the operations you perform often fast, without making the others unbearable, and the right structure depends on which combination you face.
+
+The merge rule deserves attention because it determines what is possible. Formally, we need an associative operation: combining segment A then B then C must give the same result regardless of grouping, so that a query can combine pieces in any tree order. Sum, min, max, product, XOR, and GCD all qualify. If the operation also has an identity element — zero for sum, infinity for min — empty segments become easy to handle. If it additionally has inverses, as addition does, prefix answers can be subtracted to get interval answers, which is exactly the extra property Fenwick trees exploit and segment trees do not need.
+
+| Approach | Range query | Point update | Range update | Memory |
+| --- | --- | --- | --- | --- |
+| Naive scan | O(n) | O(1) | O(n) | O(n) |
+| Prefix sums | O(1) for sum | O(n) to rebuild | O(n) | O(n) |
+| Fenwick tree | O(log n) for prefix-based ops | O(log n) | O(log n) with difference trick | O(n) |
+| Segment tree | O(log n), any associative op | O(log n) | O(log n) with lazy propagation | O(n), about 4n slots |
+| Square-root decomposition | O(sqrt n) | O(1) or O(sqrt n) | O(sqrt n) | O(n) |
+
+## Segment trees: partition, aggregate, combine
+
+A segment tree recursively splits the array in half. The root represents the whole interval, its children represent the left and right halves, and so on down to leaves representing single elements. Each node stores the aggregate of its segment: for a sum tree, the sum of its elements; for a minimum tree, the smallest. Building the tree bottom-up costs O(n) merges. The tree has height O(log n), and that height governs everything else.
+
+A range query walks the tree and collects the nodes whose segments lie entirely inside the query interval, without descending further, and skips nodes entirely outside. The key insight is that any interval can be decomposed into O(log n) such canonical segments — at most two per level of the tree — because the partition boundaries align with powers of two. Combining those nodes' stored aggregates gives the answer without ever visiting individual elements inside a fully covered segment. A point update changes one leaf and then recomputes the aggregates on the path back to the root, again O(log n) nodes.
+
+```python
+class SegmentTree:
+    def __init__(self, data):
+        self.n = len(data)
+        self.tree = [0] * (4 * self.n)
+        self._build(data, 1, 0, self.n - 1)
+
+    def _build(self, data, node, lo, hi):
+        if lo == hi:
+            self.tree[node] = data[lo]
+            return
+        mid = (lo + hi) // 2
+        self._build(data, node * 2, lo, mid)
+        self._build(data, node * 2 + 1, mid + 1, hi)
+        self.tree[node] = self.tree[node * 2] + self.tree[node * 2 + 1]
+
+    def query(self, left, right):
+        return self._query(1, 0, self.n - 1, left, right)
+
+    def _query(self, node, lo, hi, left, right):
+        if right < lo or hi < left:
+            return 0                      # identity for sum
+        if left <= lo and hi <= right:
+            return self.tree[node]        # segment fully inside
+        mid = (lo + hi) // 2
+        return (self._query(node * 2, lo, mid, left, right)
+                + self._query(node * 2 + 1, mid + 1, hi, left, right))
+
+    def update(self, index, value):
+        self._update(1, 0, self.n - 1, index, value)
+
+    def _update(self, node, lo, hi, index, value):
+        if lo == hi:
+            self.tree[node] = value
+            return
+        mid = (lo + hi) // 2
+        if index <= mid:
+            self._update(node * 2, lo, mid, index, value)
+        else:
+            self._update(node * 2 + 1, mid + 1, hi, index, value)
+        self.tree[node] = self.tree[node * 2] + self.tree[node * 2 + 1]
+```
+
+Changing the aggregate is a one-line affair: replace addition with min and the identity 0 with infinity, and the same skeleton answers range-minimum queries. That generality is the segment tree's superpower. Nodes can store richer summaries — for the maximum subarray problem, each node stores the best prefix, best suffix, total, and best subarray of its segment, and merging two children is a small constant-time computation. Any question whose answer for a concatenation can be derived from the answers for the parts fits the segment tree pattern.
+
+<Callout title="Why 4n slots?">
+A segment tree stored in an array with heap-style indexing needs up to about four times the array length in the worst case, because intervals that are not powers of two leave gaps in the implicit tree. Iterative segment trees avoid this by padding to the next power of two and storing exactly 2n slots, at the cost of a less flexible structure. Either way, memory is linear — the constant is the only question.
+</Callout>
+
+## Lazy propagation: range updates without visiting every leaf
+
+Point updates are easy; range updates are where naive segment trees die, because adding a value to a million positions one leaf at a time is linear work. Lazy propagation fixes this with a deferral idea: when an update fully covers a node's segment, apply it to that node's aggregate immediately, record a pending tag meaning "my children still need this update," and stop descending. The children are only brought up to date — the tag is pushed — when a later operation actually needs to go below that node.
+
+For range-add and range-sum, applying an addition of v to a segment of length len increases its sum by v times len, and tags compose by addition. A range update then touches O(log n) fully covered nodes, exactly mirroring the query decomposition, and a query pushes tags along the path it traverses so every aggregate it reads is current. Both operations stay logarithmic, and the constant factors are modest.
+
+```python
+def _push(self, node, lo, hi):
+    tag = self.lazy[node]
+    if tag and lo != hi:
+        mid = (lo + hi) // 2
+        for child, child_lo, child_hi in (
+            (node * 2, lo, mid),
+            (node * 2 + 1, mid + 1, hi),
+        ):
+            self.tree[child] += tag * (child_hi - child_lo + 1)
+            self.lazy[child] += tag
+    self.lazy[node] = 0
+```
+
+The discipline that makes lazy propagation correct is worth stating plainly: a node's stored aggregate is always accurate, including its own pending tag; only its children may be stale. Every descent pushes first, every return pulls the children's aggregates back up. Bugs in lazy segment trees almost always violate one of those two sentences — forgetting to push before reading children, or forgetting to scale by segment length when the aggregate is a sum rather than a minimum. For range-add with range-minimum, the scaling disappears, because adding v to every element raises the minimum by exactly v. The tag algebra must match the aggregate algebra, and writing that correspondence down before coding prevents most errors.
+
+Richer variants compose multiple tags: range assign plus range add, where assignment overrides any pending addition, is the classic example, and the composition order matters. This is where segment trees earn their reputation for flexibility and for subtle bugs in equal measure. The structure will do almost anything; you must be precise about what anything means.
+
+## Fenwick trees: prefix sums from the lowest set bit
+
+The Fenwick tree, published by Peter Fenwick in 1994 for data compression, takes a radically more economical approach. It stores an array tree[1..n] where entry i holds the sum of a specific block of the original array: the block ending at i whose length is the lowest set bit of i, written lowbit(i) = i & -i in two's complement arithmetic. Index 12, binary 1100, has lowbit 4, so tree[12] covers elements 9 through 12. Index 10, binary 1010, has lowbit 2 and covers elements 9 and 10. Index 8 covers elements 1 through 8. Every prefix of the array decomposes into O(log n) such blocks, and every position belongs to O(log n) blocks — the two facts that make the structure work.
+
+A prefix-sum query starts at index i, adds tree[i], then jumps to i minus lowbit(i), repeating until reaching zero. Each jump clears the lowest set bit, so there are at most as many steps as bits in i: O(log n). A point update adds the delta at index i, then jumps to i plus lowbit(i), updating every block that contains the position, again O(log n) steps. A range sum from l to r is prefix(r) minus prefix(l - 1), which is where invertibility enters: subtraction must undo addition.
+
+```python
+class Fenwick:
+    def __init__(self, n):
+        self.n = n
+        self.tree = [0] * (n + 1)   # 1-based indexing
+
+    def add(self, index, delta):    # point update
+        i = index + 1               # convert to 1-based
+        while i <= self.n:
+            self.tree[i] += delta
+            i += i & -i             # jump to next covering block
+
+    def prefix_sum(self, index):    # sum of [0..index]
+        i = index + 1
+        total = 0
+        while i > 0:
+            total += self.tree[i]
+            i -= i & -i             # jump to previous block
+        return total
+
+    def range_sum(self, left, right):
+        return self.prefix_sum(right) - self.prefix_sum(left - 1)
+```
+
+That is the entire data structure. No recursion, no 4n array, no tags. The constants are tiny, the memory is exactly n + 1 slots, and the loops are short enough to be cache-friendly in practice. Building a Fenwick tree from an array can be done in O(n) by pushing each entry into the next responsible block rather than performing n logarithmic updates, a worthwhile optimization when the initial data is known.
+
+Experimenting with small examples makes the block structure click faster than reading about it. Check your hand-computed prefix sums with an [average, mean, median and mode calculator](https://meridianparagon.com/average-mean-median-mode-calculator), and use a [binary and hex text converter](https://meridianparagon.com/binary-hex-text-converter) to see lowest set bits in the indices you are tracing. More numeric helpers live in the [calculators](https://meridianparagon.com/category/calculators) collection at MeridianParagon.
+
+## What Fenwick trees can and cannot do
+
+The invertibility requirement draws the boundary. Prefix sums, range sums, and frequency counting work, because subtraction undoes addition. Prefix XOR works, because XOR is its own inverse. Prefix minimum does not yield range minimum, because min has no inverse: knowing the minimum of the first 90 elements and the first 40 tells you nothing reliable about elements 41 through 90. Fenwick trees can maintain prefix minima under point updates that only decrease values, but general range-minimum queries belong to segment trees or sparse tables.
+
+Two extensions stretch the Fenwick tree further than newcomers expect. First, range update with point query works by storing a difference array in the tree: add v at l, subtract v at r + 1, and a point query becomes a prefix sum. Second, range update with range sum query is achievable with two Fenwick trees and a small algebraic identity, decomposing each range addition into contributions proportional to index. Both are elegant, and both are signs that you are approaching the edge of the structure's natural territory — the second in particular is clever enough that many engineers reasonably switch to a lazy segment tree for clarity.
+
+Fenwick trees also support order statistics on frequency arrays: find the smallest index whose prefix sum reaches a target k, by walking the tree with binary lifting on powers of two, in O(log n). This turns a Fenwick tree over counts into a dynamic order-statistic structure — insert values, delete values, ask for the median or the k-th smallest — which is why it appears constantly in competitive programming and in systems that maintain histograms over streaming data.
+
+<Callout title="The 1-based indexing trap" tone="orange">
+Fenwick arithmetic depends on indices starting at 1. Index 0 has lowbit 0, so loops that include it either spin forever or silently skip updates. Convert at the boundary of your API, keep the interior strictly 1-based, and test the first and last positions explicitly — off-by-one errors here produce plausible-looking wrong answers rather than crashes.
+</Callout>
+
+## Choosing between them
+
+The decision procedure is short. If your operation has no inverse — minimum, maximum, GCD over ranges with updates, maximum subarray, anything with a custom merge — use a segment tree. If you need range updates combined with range queries of a general aggregate, use a segment tree with lazy propagation. If your problem is prefix sums, range sums, frequency counts, or order statistics over counts, use a Fenwick tree and enjoy the smaller code and memory footprint. If queries are static and updates never happen, neither is needed: prefix sums answer range sums in O(1), and a sparse table answers range minimum in O(1) after O(n log n) preprocessing, because min is idempotent and overlapping intervals are harmless.
+
+<CompareTable head={["Property", "Fenwick tree", "Segment tree"]} rows={[["Core operation", "Prefix aggregate with invertible op", "Any associative merge over intervals"], ["Range minimum or maximum", "Not in general", "Yes"], ["Range update, range query", "Only for sums, via two trees", "Yes, with lazy propagation"], ["Memory", "n + 1 slots", "About 2n iterative, 4n recursive"], ["Code size", "A few lines, iterative loops", "Larger; recursion plus tag logic"], ["Constants", "Very small, cache-friendly", "Small, but more node visits"], ["Order statistics on counts", "Yes, via binary lifting", "Yes, by descending the tree"], ["Custom merge summaries", "No", "Yes — the generalist advantage"]]} />
+
+Performance in practice follows the theory with one nuance: both structures are pointer-free array algorithms, so they behave well in cache, but the Fenwick tree touches fewer, more predictable locations. For a pure summation workload at large scale, that difference is measurable. For a workload that might grow new query types — today's range sum becoming tomorrow's range maximum — the segment tree's generality is insurance worth its overhead. Engineering judgment is largely deciding which of those futures you believe.
+
+## Beyond the basics
+
+Both structures have well-developed extensions. Persistent segment trees keep every historical version of the array queryable by copying only the O(log n) nodes on each update path, enabling questions like the k-th smallest element in any subarray by subtracting two versions. Segment tree beats maintains range chmin and chmax updates with amortized complexity, a research-level technique used in competitive programming. Two-dimensional Fenwick and segment trees answer rectangle sums over grids. Dynamic segment trees allocate nodes only where updates land, handling coordinate ranges too large to materialize, often combined with coordinate compression when the set of relevant positions is known in advance.
+
+The unifying idea beneath all of these is decomposition: represent an interval as a small number of precomputed pieces, and maintain those pieces under change. Prefix sums decompose into one piece but cannot update. Segment trees decompose into O(log n) pieces for any merge rule. Fenwick trees decompose prefixes into O(log n) pieces with the least possible machinery, by letting the binary representation of indices define the pieces. Once that idea is clear, the structures stop being recipes to memorize and become instances of a pattern you can reinvent — and adapt — wherever intervals and updates meet.
+
+<ToolBox tools={[{name:'Standard Deviation Calculator', href:'https://meridianparagon.com/standard-deviation-calculator', note:'Explore aggregates beyond sums over a data range'}, {name:'Scientific Calculator', href:'https://meridianparagon.com/scientific-calculator', note:'Verify logarithmic step counts for large arrays'}, {name:'Percentage Calculator', href:'https://meridianparagon.com/percentage-calculator', note:'Compare query costs as a share of naive scanning'}, {name:'Fraction Calculator', href:'https://meridianparagon.com/fraction-calculator', note:'Work through exact ratios in complexity comparisons'}, {name:'Ratio Calculator', href:'https://meridianparagon.com/ratio-calculator', note:'Compare memory footprints of the two structures'}]} />
