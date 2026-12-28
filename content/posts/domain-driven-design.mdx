@@ -1,0 +1,143 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Domain-Driven Design: Modeling Software Around the Business It Serves
+
+Most large software systems do not fail because the team chose the wrong database, the wrong framework, or the wrong programming language. They fail slowly, through a thousand small mismatches between what the business means and what the code says. A field called `status` quietly accumulates fourteen values that different teams interpret differently. A class called `Customer` means one thing to billing, another to shipping, and a third to the support desk, yet all three share the same table and the same code. Rules that domain experts can state in one sentence — "a shipment cannot be dispatched before payment is captured" — end up scattered across controllers, database triggers, and frontend validation, enforced in some places, forgotten in others, and understood completely by nobody.
+
+Domain-Driven Design, usually shortened to DDD, is a response to exactly this kind of decay. Introduced by Eric Evans in his 2003 book *Domain-Driven Design: Tackling Complexity in the Heart of Software*, it is not a framework, a library, or a folder structure. It is a way of deciding where complexity lives in a system and how the people who understand the problem and the people who write the code keep a shared, precise model of that problem. Its central claim is simple to state and demanding to practice: for software whose difficulty comes from a complicated business domain, the design of the code should be driven by a model of that domain, built collaboratively with domain experts, and expressed in a language that both sides use without translation.
+
+This article explains DDD at the level a working engineer needs: the strategic design tools that draw boundaries across a large system, the tactical patterns that shape code inside those boundaries, how the two halves connect, and — just as important — when DDD is the wrong investment. The goal is not to memorize vocabulary. It is to understand why systems modeled this way stay changeable while systems modeled around tables and screens gradually harden into something nobody dares to touch.
+
+<KeyTakeaways items={["Domain-Driven Design treats the business domain, not the database or the UI, as the primary driver of software design for complex systems.", "A ubiquitous language is a shared, precise vocabulary used by domain experts and developers alike, in conversation and in code, with no translation layer.", "Strategic design divides a system into bounded contexts, each with its own consistent model, connected by explicit context-mapping relationships.", "Tactical patterns — entities, value objects, aggregates, domain events, repositories — protect business invariants inside each bounded context.", "An aggregate is a consistency boundary: outside code references only its root, and its rules are enforced within a single transaction.", "DDD pays off where domain complexity is high and changing; for simple CRUD or purely technical problems it adds cost without benefit."]} />
+
+## Why complexity, not technology, is the real enemy
+
+Every software project carries two kinds of complexity. Technical complexity comes from scale, distribution, performance, and infrastructure. Domain complexity comes from the problem itself: pricing rules with exceptions, regulatory constraints, workflows that branch on facts only experienced staff can articulate, concepts that sound identical but behave differently in different departments. Technical complexity is visible and fashionable to discuss. Domain complexity is where long-lived business software actually succeeds or fails, because it is the part that changes every quarter while the database engine stays the same.
+
+Consider an ordinary word like "order." In a sales context, an order is a commercial commitment: what was promised, at what price, under what terms. In a warehouse context, an order is a picking task: which items, from which shelves, in which sequence. In a shipping context, it is a parcel with a weight, dimensions, and a destination. In an accounting context, it is a source of revenue recognition and tax obligations. A design that forces all four meanings into one `Order` class and one `orders` table does not simplify the system; it couples four independent rates of change together, so a warehouse optimization risks breaking invoicing, and every developer must hold all four models in their head to change any one of them safely.
+
+DDD begins by refusing that false unification. It accepts that a large domain contains multiple models, that each model is valid within a boundary, and that the engineering work lies in drawing those boundaries deliberately and managing the relationships between them. This is why DDD is often described as two disciplines: strategic design, which decides the boundaries and how contexts relate, and tactical design, which decides how code inside a boundary expresses the model. Teams that adopt only the tactical patterns — sprinkling aggregates and repositories over a single tangled model — usually conclude that DDD is ceremony. Teams that start with the boundaries usually find the tactical patterns almost obvious, because each context is small enough for its model to be coherent.
+
+## The ubiquitous language: one vocabulary, no translation
+
+The foundation of DDD is the ubiquitous language: a shared vocabulary, developed with domain experts, that is used in every conversation, document, diagram, and line of code within a bounded context. If the business says a policy is "bound," a claim is "adjudicated," or a shipment is "consigned," those exact words appear as class names, method names, and event names. If developers find themselves translating — "the experts call it a consignment, but in the code it is a `ShipmentBatch` with a type flag" — the model and the domain have already begun to drift apart, and every future conversation will pay a translation tax and risk a translation error.
+
+Building this language is an active, ongoing practice rather than a glossary written once. In modeling sessions, developers listen for the verbs experts use, the distinctions they insist on, and the phrases that signal a rule: "always," "never," "only if," "unless." When an expert says "we never split a consignment across vehicles," that sentence is a candidate invariant. When two experts use the same word differently, that disagreement is valuable information: it usually marks a boundary between two contexts that have not been separated yet. The language is refined by testing it against scenarios — walking through concrete examples and asking whether the model's terms describe them without strain. Where the language feels awkward, the model is probably wrong, and fixing the words is often the fastest way to fix the design.
+
+The payoff compounds. Code written in the ubiquitous language can be read aloud to a domain expert and checked for correctness. New team members learn the business by reading the codebase. Tests describe business behavior instead of implementation mechanics. And when the business changes its mind — as it will — the change can be located, because the concept that changed has one name and lives in one place.
+
+<Callout title="Language is a design tool, not documentation">
+A glossary that lives in a wiki and nowhere else changes nothing. The ubiquitous language earns its keep only when it is enforced in code: type names, method names, event names, and test names all use the domain's words, and a code review that introduces a synonym is treated as a design defect. If the words in the code and the words in the room diverge, the code is documenting a business that no longer exists.
+</Callout>
+
+## Strategic design I: subdomains and where to invest
+
+Strategic design starts by decomposing the overall domain into subdomains and classifying each by its importance to the business. A core subdomain is where the organization differentiates itself — the pricing engine of a logistics company, the recommendation logic of a retailer, the risk model of a lender. This is where modeling effort, senior engineers, and DDD's full toolkit belong, because this is where software quality translates directly into competitive advantage. A supporting subdomain is necessary and somewhat specific to the business — a custom returns workflow, say — but does not differentiate it; it deserves a clean, adequate solution, not a masterpiece. A generic subdomain is a solved problem shared by every company: authentication, email delivery, PDF generation, payment processing. The correct strategy for generic subdomains is almost always to buy or adopt rather than build, and to spend the saved effort on the core.
+
+This classification is a budgeting tool disguised as architecture. Without it, teams distribute effort evenly, polishing commodity features while the core logic — the part competitors cannot copy — is implemented hastily by whoever was free. With it, every design conversation can ask a clarifying question: is this core, supporting, or generic, and are we investing accordingly? The classification also changes over time. Yesterday's differentiator becomes today's commodity, and a supporting subdomain can become core when strategy shifts. Revisiting the map periodically is part of the practice, not an admission that the first map was wrong.
+
+## Strategic design II: bounded contexts and context mapping
+
+A bounded context is the boundary within which a particular model and its ubiquitous language are consistent and unambiguous. Inside the shipping context, "order" means a parcel to be moved; inside the sales context, it means a commercial commitment; neither definition leaks into the other. Each bounded context owns its model, its data, and its evolution, and the same real-world thing may be represented by different models in different contexts, connected by shared identifiers rather than shared classes.
+
+Bounded contexts are frequently confused with microservices, and the relationship is worth stating precisely. A bounded context is a modeling boundary; a microservice is a deployment boundary. One bounded context can be implemented as a module inside a monolith, and a well-structured modular monolith — one deployable, with strictly enforced context boundaries inside it — is often the best starting point, because it captures most of DDD's benefit without distributed-systems costs. Conversely, splitting one incoherent model into ten services produces a distributed monolith: all the coupling, plus network failures. Boundaries first, deployment topology second; when a context later needs independent scaling or release cadence, a clean boundary makes extraction feasible instead of heroic.
+
+Because contexts must cooperate, DDD provides context mapping: an explicit description of how each pair of contexts relates. The common patterns are worth knowing by name, because naming a relationship makes its costs discussable.
+
+| Pattern | Relationship | Typical use |
+| --- | --- | --- |
+| Partnership | Two teams succeed or fail together, coordinating closely | Two contexts evolving in lockstep during a launch |
+| Shared kernel | A small shared model subset, jointly owned | A common money or address model used by several contexts |
+| Customer–supplier | Downstream team's needs influence upstream priorities | An internal platform team serving product teams |
+| Conformist | Downstream adopts the upstream model as-is | Integrating with a dominant external system |
+| Anti-corruption layer | Downstream translates the upstream model into its own | Protecting a clean model from a legacy system |
+| Open host service | Upstream publishes a stable protocol for many consumers | A public API with a published language |
+| Separate ways | No integration at all | Duplicating a small capability to avoid coupling |
+
+The anti-corruption layer deserves special emphasis because it is the pattern that saves migrations. When a new, well-modeled context must integrate with a legacy system whose model is tangled or simply different, a translation layer at the boundary converts legacy concepts into the new context's language. The legacy system's oddities — its status codes, its overloaded fields, its historical accidents — are contained in one adapter instead of infecting every class in the new model. Teams that skip this layer to save a week usually spend the following year discovering legacy assumptions embedded throughout their code.
+
+## Tactical design: entities, value objects, and aggregates
+
+Inside a bounded context, tactical patterns shape the model. The most fundamental distinction is between entities and value objects. An entity has a continuing identity that persists through changes to its attributes: a customer who changes their name and address is still the same customer, tracked by an identifier. A value object has no identity of its own and is defined entirely by its attributes: a money amount of fifty dollars, a date range, a postal address. Two value objects with equal attributes are interchangeable, and value objects should be immutable — changing one means replacing it with a new one.
+
+This distinction sounds elementary, yet misclassifying the two is a persistent source of bugs. Treating money as a bare floating-point number loses the currency and invites rounding errors; modeling it as an immutable `Money` value object with amount and currency, arithmetic that refuses to mix currencies, and equality by value eliminates a whole category of defects at the type level. In general, pushing concepts into value objects — `EmailAddress`, `Quantity`, `Percentage`, `TimeWindow` — moves validation to construction time, so an invalid value cannot exist in the system at all, rather than being checked defensively at every use site. A model rich in value objects is one where illegal states are unrepresentable, which is the single most effective correctness technique available to application programmers.
+
+Aggregates address a harder problem: which objects must be consistent with each other at all times, and who is responsible for enforcing that consistency? An aggregate is a cluster of entities and value objects treated as a unit for the purpose of data changes, with one entity designated as the aggregate root. Outside code may hold a reference only to the root and may modify the cluster only through the root's methods. The root enforces the aggregate's invariants — the rules that must never be violated — and the whole aggregate is loaded and saved as a unit, typically within one database transaction.
+
+```ts
+class Order {
+  private lines: OrderLine[] = [];
+  private status: 'draft' | 'placed' | 'cancelled' = 'draft';
+
+  constructor(private readonly id: OrderId, private readonly customerId: CustomerId) {}
+
+  addLine(product: ProductId, quantity: Quantity, price: Money): void {
+    if (this.status !== 'draft') {
+      throw new Error('Lines can only be added to a draft order');
+    }
+    this.lines.push(new OrderLine(product, quantity, price));
+  }
+
+  place(): OrderPlaced {
+    if (this.lines.length === 0) {
+      throw new Error('An empty order cannot be placed');
+    }
+    this.status = 'placed';
+    return new OrderPlaced(this.id, this.customerId, this.total());
+  }
+
+  total(): Money {
+    return this.lines.reduce(
+      (sum, line) => sum.add(line.subtotal()),
+      Money.zero('USD'),
+    );
+  }
+}
+```
+
+Notice what this style achieves. The rule "an empty order cannot be placed" lives in exactly one place, expressed in the domain's language, and cannot be bypassed by a new controller or a batch job because there is no public setter to abuse. Compare this with an anemic model — a bag of getters and setters with the rules spread across service classes — where every new code path must remember every rule, and eventually one does not. The anemic domain model is the most common anti-pattern DDD exists to prevent: objects that hold data but no behavior, in a design that has the cost of object orientation and none of its protection.
+
+Aggregate size is the key judgment call. Aggregates that are too large — an order containing its customer, its shipments, and its invoices — create contention, because every change locks or version-checks the whole cluster, and they blur transactional boundaries. Aggregates that are too small cannot enforce rules that span their parts. The guiding principle is to make aggregates as small as the invariants allow: reference other aggregates by identity rather than by object reference, accept eventual consistency between aggregates, and reserve strong, immediate consistency for the rules inside one aggregate. A useful test is to ask, for each candidate rule, whether the business truly requires it to hold at every instant or merely to hold eventually, with a process that detects and repairs violations. Many rules that feel absolute turn out, on questioning, to tolerate a short delay — and each such discovery shrinks an aggregate and simplifies the system.
+
+While modeling, it helps to keep the working artifacts lightweight: draft your context map and glossary in a [Markdown editor with live preview](https://meridianparagon.com/markdown-editor), and when an integration payload arrives from a neighboring context, turn it into typed models with a [JSON to TypeScript converter](https://meridianparagon.com/json-to-typescript) before writing the anti-corruption layer by hand. Both sit in the free [developer tools collection](https://meridianparagon.com/category/dev-tools) at MeridianParagon, alongside utilities for the everyday modeling and integration work described in this article.
+
+## Domain events, services, repositories, and factories
+
+Aggregates rarely act alone. When something significant happens inside a context — an order is placed, a payment is captured, a policy is bound — the model records it as a domain event: an immutable, past-tense fact that other parts of the system may react to. Domain events decouple the cause from its consequences. The order aggregate does not need to know that placing an order triggers stock reservation, a confirmation message, and an analytics update; it publishes `OrderPlaced`, and interested handlers respond. Within a context, events can be handled in the same process; across contexts, they become integration events, published through a broker with the delivery and schema-evolution discipline that distributed messaging requires. Events also give the business a readable history: a log of domain events is, almost literally, a narrative of what the system did and why.
+
+Not every operation belongs on an entity. A domain service captures a piece of domain logic that does not naturally belong to one aggregate — a pricing calculation that spans products, promotions, and customer tiers, or a transfer between two accounts. The test is linguistic: if domain experts describe the operation as a standalone activity with its own name, a domain service named with that verb is probably the right home. Domain services should still speak the ubiquitous language and operate on domain objects; the moment a service becomes a procedural script manipulating other objects' internals, the model has gone anemic again.
+
+Repositories provide the illusion of an in-memory collection of aggregates: code asks a repository for the order with a given identity, or saves a modified aggregate, without knowing whether the implementation uses SQL, a document store, or an event log. Two disciplines keep repositories healthy. First, there is one repository per aggregate root, never per table or per internal entity, because the aggregate is the unit of consistency and retrieval. Second, repositories return whole aggregates, not query-optimized projections; read-heavy screens that need joined, denormalized data should use separate query models rather than distorting the domain model into a reporting shape. This separation — a rich model for writes, tailored projections for reads — is the essence of CQRS, which pairs naturally with DDD even when adopted in its lightest form.
+
+Factories handle construction when creating a valid aggregate is itself a nontrivial domain operation: assembling a shipment from an order, a warehouse allocation, and carrier constraints, for example. A factory method on the aggregate or a dedicated factory class ensures that no caller can assemble an aggregate in an invalid intermediate state. Together, these patterns share one philosophy: make the model the place where rules live, make invalid states hard or impossible to construct, and keep infrastructure concerns — persistence, messaging, HTTP — at the edges, translating between the outside world and the domain rather than leaking into it. That edge discipline is what layered and hexagonal architectures formalize: the domain sits at the center with no dependencies on frameworks, application services orchestrate use cases by loading aggregates and invoking their behavior, and adapters implement repositories and event publishers against real infrastructure. The domain can then be unit-tested at full speed with no database, which is not a testing nicety but the mechanism that makes refactoring the model safe enough to do continuously.
+
+## Discovering the model: event storming and collaborative modeling
+
+DDD models are discovered, not decreed, and the most effective discovery technique is Event Storming, developed by Alberto Brandolini. A room of domain experts and developers works on a long wall with sticky notes, beginning with domain events — everything that happens in the business, in past tense, in chronological order. Commands that trigger those events are added, along with the actors who issue them, the aggregates that handle them, the policies that react automatically ("whenever a payment fails three times, suspend the account"), and the read models people consult to make decisions. Hot spots — disagreements, unknowns, places where the process hurts — are marked explicitly rather than smoothed over.
+
+The output of a good session is remarkable: a shared picture of the whole domain flow, candidate bounded contexts visible as clusters, the ubiquitous language emerging from the notes themselves, and a list of the questions nobody could answer, which is often the most valuable artifact of all. Lighter-weight variants — example mapping, domain storytelling, structured scenario walkthroughs with concrete examples — serve the same purpose at smaller scale. The common thread is that modeling is a conversation with examples, not a solitary act of diagramming. A model produced by developers alone, however elegant, encodes their guesses about the business; a model produced with experts encodes the business itself, including the exceptions that never make it into requirements documents.
+
+## DDD and microservices: boundaries before distribution
+
+DDD's strategic design is the most reliable known method for finding microservice boundaries, precisely because bounded contexts are defined by language and model consistency rather than by technical layers or organizational accidents. A service per bounded context — or a small number of closely related contexts per service — gives each team a coherent model to own, a language to speak, and a reason for the boundary that survives reorganization. The context map then becomes the integration architecture: anti-corruption layers become translation services or adapter modules, open host services become published APIs, and domain events crossing contexts become the integration events on the broker.
+
+The reverse order — choosing microservices first and hoping boundaries emerge — reliably produces the distributed monolith, in which a single business change requires coordinated deployments of five services because one model was sliced by table or by layer. DDD's contribution here is not enthusiasm for distribution; many DDD systems are modular monoliths and better for it. The contribution is a principled answer to the question "where are the seams?" — answered by language and invariants, which change far more slowly than frameworks, team structures, or scaling needs.
+
+<Callout title="Common trap" tone="orange">
+Adopting DDD's vocabulary without its collaboration is the most expensive failure mode. Aggregates, repositories, and bounded contexts drawn by developers in isolation, named in technical language, and never tested against domain experts produce a system that is harder to change than the CRUD application it replaced — all of the ceremony, none of the shared understanding. If domain experts are not in the room, start with the language and the context map, and let the tactical patterns follow from real modeling conversations.
+</Callout>
+
+## When DDD is the wrong tool
+
+DDD is an investment, and like any investment it has conditions under which it does not pay. If the domain is simple — a content site, a basic catalog, an administrative tool whose rules fit on one page — a straightforward CRUD design with a clean database schema will be cheaper to build and easier to maintain than a rich domain model. If the complexity is primarily technical rather than domain-driven — a media transcoder, a network protocol, a rendering engine — the modeling techniques that matter come from computer science, not from the business. If domain experts are unavailable and cannot be made available, the collaborative core of DDD cannot function, and the team should be honest that it is doing educated guessing with extra structure. And if the system is a short-lived prototype whose purpose is to learn whether a product should exist at all, modeling rigor should wait until the answer is yes; the core subdomain deserves investment only once it is known to be core.
+
+There is also a middle path that experienced teams use constantly: apply DDD selectively. Model the core subdomain with full rigor, give supporting subdomains clean but simple designs, and buy the generic ones. Use the ubiquitous language and bounded contexts everywhere — those cost little and pay immediately — while reserving aggregates, events, and layered architecture for the parts of the system where invariants are numerous and change is frequent. DDD is not a purity contest; it is a set of tools for spending modeling effort where complexity actually lives.
+
+## Conclusion
+
+Domain-Driven Design endures, more than two decades after Evans's book, because the problem it addresses has not gone away: business software grows complicated in the domain long before it grows complicated in the infrastructure, and designs that ignore the domain's structure eventually become too tangled to change. Its strategic half — subdomains, bounded contexts, context maps — tells a team where the seams are and where to invest. Its tactical half — entities, value objects, aggregates, events, repositories — tells engineers how to write code inside those seams so that business rules live in one place, expressed in the business's own words, protected from accidental violation. Binding the two halves together is the ubiquitous language, maintained through continuous collaboration with the people who understand the problem.
+
+None of this requires a particular framework, language, or deployment topology, which is precisely why it transfers across technology generations while framework-specific advice expires. Start where the pain is: pick the part of the system where change is slowest and misunderstanding is most frequent, get the experts in the room, map the language and the boundaries, and model that core properly. Software built that way does not merely work today; it remains understandable, and therefore changeable, on the day the business inevitably asks for something nobody anticipated.
+
+<ToolBox tools={[{name:'JSON to TypeScript', href:'https://meridianparagon.com/json-to-typescript', note:'Turn integration payloads into typed models for an anti-corruption layer'}, {name:'Markdown Editor', href:'https://meridianparagon.com/markdown-editor', note:'Draft context maps, glossaries, and ubiquitous-language notes'}, {name:'Regex Tester', href:'https://meridianparagon.com/regex-tester', note:'Validate value-object formats such as codes and identifiers'}, {name:'SQL Formatter', href:'https://meridianparagon.com/sql-formatter', note:'Format repository and projection queries while modeling persistence'}, {name:'JSON Validator', href:'https://meridianparagon.com/json-validator', note:'Check domain-event payloads against their expected shape'}]} />

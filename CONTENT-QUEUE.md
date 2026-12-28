@@ -87,9 +87,21 @@ Rules: English, CS/tech only, 1500+ words research-level, local generated cover 
 69. generative-ai-agents (Artificial Intelligence)
 70. site-reliability-engineering (Software Engineering)
 
+## Done (batch 8, 2026-12-28) — 10 posts
+71. nextjs-app-router (Web Development)
+72. red-black-avl-trees (Computer Science)
+73. supply-chain-security (Cybersecurity)
+74. multimodal-ai-explained (Artificial Intelligence)
+75. domain-driven-design (Software Engineering)
+76. webassembly-explained (Web Development)
+77. raft-paxos-consensus (Computer Science)
+78. string-algorithms-kmp (Computer Science)
+79. ai-safety-alignment (Artificial Intelligence)
+80. platform-engineering (Software Engineering)
+
 ## Next batches (rotate 5 categories, demand-led)
-Batch 8: Next.js App Router; Red-Black & AVL Trees; Supply Chain Security; Multimodal AI; Domain-Driven Design; WebAssembly; Consensus Raft & Paxos; String Algorithms KMP; AI Safety & Alignment; Platform Engineering.
-Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 70/1000.
+Batch 9: Node.js Event Loop Deep Dive; B-Trees & LSM Trees; Container Security; Large Reasoning Models; Hexagonal Architecture; CSS Animations & View Transitions; Distributed Transactions & Saga; Greedy Algorithms; AI in Healthcare Imaging; GitOps & ArgoCD.
+Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 80/1000.
 
 ## Tool-link rotation log
 Batch 1 tools used per post are recorded in each MDX ToolBox. Rotate; do not repeat same five.

@@ -1,0 +1,180 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Next.js App Router: Routing, Layouts, and Rendering as One System
+
+For years, routing in a React application was something you bolted on. You chose a router library, declared a tree of routes in code, wired data fetching into effects or loaders, and invented your own conventions for layouts, loading states, error boundaries, and metadata. Next.js changed that bargain twice. First the Pages Router made the file system the route table. Then the App Router, introduced in Next.js 13 and now the recommended way to build new applications, rebuilt routing around React Server Components, nested layouts, streaming, and colocated special files. The result is not merely a new folder name. It is a different mental model of what a page is: a segment in a tree, rendered mostly on the server, composed from layouts that persist across navigation, with loading and error states that are part of the route definition rather than afterthoughts.
+
+This article explains the App Router as a system. We will look at how folders become URLs, how layouts nest and persist, where Server and Client Components fit, how data fetching and caching actually behave, how mutations work through Server Actions, and how metadata, route handlers, and middleware complete the picture. The goal is not a tour of every API surface, but a durable understanding you can reason from when the documentation's happy path ends and your application does something unexpected.
+
+<KeyTakeaways items={["In the App Router, folders define route segments and special files such as page, layout, loading, error, and not-found define what each segment renders.", "Layouts nest and persist across navigation, so shared chrome such as headers and sidebars does not re-render or lose state when the page below it changes.", "Components are Server Components by default; the use client directive marks the interactive leaves that ship JavaScript to the browser.", "Data fetching is colocated with components using async functions, and caching is layered: request memoization, the data cache, the full route cache, and the client router cache.", "Server Actions handle mutations from forms and client components, but every action is a public endpoint and must authenticate, authorize, and validate on the server."]} />
+
+## From pages to segments: the file-system model
+
+The App Router lives in an `app` directory. Every folder inside it is a route segment, and the path of folders maps to the URL path. A folder becomes publicly reachable only when it contains a `page.tsx` file, which is the leaf UI for that route. Folders without a page are organizational: they can hold components, tests, or nested segments without creating a URL. This small rule — folders are segments, pages are endpoints — is what makes the rest of the system composable.
+
+```text
+app/
+  layout.tsx            -> wraps every route
+  page.tsx              -> /
+  blog/
+    layout.tsx          -> wraps /blog and below
+    page.tsx            -> /blog
+    [slug]/
+      page.tsx          -> /blog/:slug
+      loading.tsx       -> streamed fallback for the post
+      not-found.tsx     -> shown when the post does not exist
+  dashboard/
+    (overview)/
+      page.tsx          -> /dashboard
+    settings/
+      page.tsx          -> /dashboard/settings
+  api/
+    health/
+      route.ts          -> GET /api/health
+```
+
+Several naming conventions extend the model. A folder in square brackets, such as `[slug]`, is a dynamic segment whose value arrives in the page as a parameter. `[...slug]` is a catch-all that matches the remaining path, and `[[...slug]]` makes that catch-all optional. A folder in parentheses, such as `(overview)`, is a route group: it organizes files and can carry its own layout without adding a segment to the URL. A folder beginning with an underscore is private and opts out of routing entirely, which is a clean place for colocated components. Finally, parallel routes use the `@slot` convention to render several independent subtrees into one layout — a dashboard that shows a team panel and an analytics panel side by side, each with its own loading state — while intercepting routes let a link open a modal over the current page while a hard navigation to the same URL renders the full page, the pattern behind photo-grid lightboxes.
+
+The important shift from the Pages Router is that these are not separate features glued together. Dynamic segments, groups, parallel slots, and interception are all statements about one tree, and the framework renders that tree consistently on the server, streams it to the client, and updates only the parts that change during navigation.
+
+## Layouts: shared UI that persists
+
+A `layout.tsx` wraps its segment and everything below it. The root layout is required: it defines the `html` and `body` elements and is the place for global styles, fonts, and providers that truly span the application. Nested layouts add chrome for a section — a documentation sidebar, a dashboard shell, a marketing header — and because layouts nest, a page deep in the tree is wrapped by every layout above it, outermost first.
+
+```tsx
+// app/dashboard/layout.tsx
+import { Sidebar } from '@/components/Sidebar';
+import { requireUser } from '@/lib/auth';
+
+export default async function DashboardLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  const user = await requireUser();
+  return (
+    <div className="dashboard-shell">
+      <Sidebar userName={user.name} />
+      <main>{children}</main>
+    </div>
+  );
+}
+```
+
+The property that makes layouts more than a convenience is persistence. When a visitor navigates from `/dashboard/settings` to `/dashboard/billing`, the dashboard layout does not re-render, its client-side state is preserved, and only the page segment below it is swapped. Scroll position in the sidebar, an open menu, a half-typed search box in the header — all survive, because from React's perspective that part of the tree never unmounted. In the Pages Router, achieving the same effect required a custom App component and per-page layout functions; here it falls out of the tree structure.
+
+Layouts also create natural boundaries for data and for failure. A layout can fetch the data its chrome needs — the current user, the navigation structure — once, on the server, and every page beneath it benefits. But a layout that blocks on a slow query blocks everything below it, and a layout cannot easily show a loading fallback for itself, because the fallback would have to live above it. The practical rule is to keep layouts fast and structural, push slow or page-specific fetching down into pages and components, and wrap those in Suspense boundaries where a fallback genuinely helps.
+
+## Server Components by default, client where it counts
+
+Every component in the App Router is a React Server Component unless its file begins with the `'use client'` directive. Server Components render only on the server: they can be async, query databases directly, read environment variables and files, and import heavy libraries without adding a byte to the browser bundle. They cannot use state, effects, event handlers, or browser APIs. Client Components are the React most developers know — hooks, handlers, refs — and everything they import ships to the visitor.
+
+The skill is placing the boundary. A page that displays an article with a share button should be a Server Component that renders the article and imports one small Client Component for the button, not a client page that happens to contain an article. Client Components can still receive Server Components as `children`, so an interactive accordion or tab shell can wrap server-rendered content without pulling that content's code into the bundle. Props crossing the boundary must be serializable — plain data, not functions or class instances — which keeps the data flow explicit and inspectable.
+
+<Callout title="Draw the client boundary as low as possible">
+Marking a layout or page with use client because one control inside it needs a click handler drags every import below that file into the browser bundle and forfeits direct data access for the whole subtree. Extract the smallest interactive leaf into its own client file and keep parents on the server. Small islands hydrate fast, and the server tree stays free to fetch, format, and render without shipping its tools to the visitor.
+</Callout>
+
+Navigation ties the two worlds together. The `Link` component prefetches routes as they enter the viewport, so by the time a visitor clicks, the server-rendered payload for the destination is often already in the client router cache and the transition feels instant. Programmatic navigation through the router, scroll restoration, and active-link styling all build on the same segment tree. Because only the changed segments re-render, moving between sibling pages under a shared layout is cheap in a way full-page applications rarely achieve.
+
+## Data fetching, streaming, and the layered cache
+
+In the App Router, data fetching is ordinary asynchronous code colocated with the component that needs the data. A page awaits its query; a nested component awaits its own. Independent requests should be started before they are awaited, or combined with `Promise.all`, so they run in parallel rather than as a waterfall. Identical requests within a single render pass are memoized, so two components asking for the same record do not issue two queries.
+
+```tsx
+// app/blog/[slug]/page.tsx
+import { notFound } from 'next/navigation';
+import { getPost, getRelatedPosts } from '@/lib/posts';
+
+export default async function BlogPostPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const post = await getPost(slug);
+  if (!post) notFound();
+
+  const related = await getRelatedPosts(post.id);
+  return (
+    <article>
+      <h1>{post.title}</h1>
+      <div>{post.body}</div>
+      <aside>{related.length} related articles</aside>
+    </article>
+  );
+}
+```
+
+Around that simple model sit several caches, and understanding them is the difference between an application that feels magical and one that shows stale data for reasons nobody can explain. Request memoization deduplicates fetches during one render. The data cache persists fetch results across requests and deployments, controlled per fetch with revalidation intervals or cache tags. The full route cache stores the rendered output of static routes so they can be served without re-rendering. The client router cache keeps visited route payloads in the browser for a short window so back-and-forth navigation is instant. Each layer is reasonable; the confusion comes from forgetting which layer served a given response.
+
+The corresponding discipline is to decide freshness per route, explicitly. A marketing page can be static forever. A product page might revalidate every minute, or immediately when its data changes through tag invalidation. A dashboard should render dynamically per request. Static generation with `generateStaticParams` pre-renders known dynamic routes at build time, which is ideal for documentation and blogs; anything user-specific or rapidly changing should opt out. When a page shows old data, the cause is almost never a bug in the framework — it is a cache behaving exactly as configured, at a layer the developer forgot existed.
+
+Streaming completes the picture. A `loading.tsx` file, or an explicit Suspense boundary, lets the server send the layout and fast sections first and stream slow sections in when their data arrives. The visitor sees a meaningful page quickly instead of waiting for the slowest query, and unlike client-side loading spinners, no extra JavaScript was needed to produce the shell. Place boundaries around genuinely independent, differently paced sections; wrapping everything produces a page that assembles in flickering fragments, and wrapping nothing lets the slowest query dictate the whole page.
+
+It is worth pausing on the publishing side of this architecture, because the App Router is also an SEO machine when used deliberately. Server-rendered HTML, per-route metadata, and static generation give crawlers complete pages. Before shipping a route, many teams [generate and sanity-check their meta tags](https://meridianparagon.com/meta-tag-generator) and [preview how a page will look when shared](https://meridianparagon.com/open-graph-preview), then browse the wider [developer tools](https://meridianparagon.com/category/dev-tools) collection on MeridianParagon for the small utilities that surround a launch. None of that replaces correct metadata in code, but it catches the embarrassing mismatches — a missing description, a wrong canonical, a share image that never loads — before your readers do.
+
+## Metadata, images, and fonts as route concerns
+
+Metadata in the App Router is declared, not injected. A route exports a static `metadata` object or an async `generateMetadata` function that receives the route parameters and returns title, description, canonical URL, Open Graph and Twitter cards, and robots directives. Metadata merges down the tree: the root layout sets defaults and a title template, sections override what they need, and a blog post generates its own from the post record. Because this runs on the server, the tags are present in the first HTML response, which is exactly what crawlers and link unfurlers read.
+
+| Concern | App Router mechanism | Why it matters |
+| --- | --- | --- |
+| Page title and description | `metadata` export or `generateMetadata` | Present in initial HTML for crawlers |
+| Social share cards | Open Graph fields in metadata | Correct previews in chat and social apps |
+| Images | `next/image` with width, height, and sizes | Responsive formats, lazy loading, no layout shift |
+| Fonts | `next/font` with self-hosted files | No external request, no flash of unstyled text |
+| Sitemap and robots | `sitemap.ts` and `robots.ts` route files | Generated from the same data as the site |
+| Icons | `icon` and `apple-icon` files in a segment | Per-section favicons without manual link tags |
+
+The same philosophy applies to assets. The image component serves resized, modern-format variants and reserves space so pages do not jump as images load. The font system downloads and self-hosts font files at build time, removing a third-party request and the layout shift that comes with it. Sitemaps and robots files can be generated from your content data, so a new post appears in the sitemap because it exists, not because someone remembered to update a static file. Each of these is a small thing; together they mean performance and discoverability are properties of the route tree rather than a checklist applied afterward.
+
+## Mutations with Server Actions
+
+Reading data on the server is half the story. Server Actions handle the writing half: an async function marked with `'use server'` can be invoked from a form or a Client Component, runs on the server, and can then revalidate cached paths or tags and redirect. Forms work progressively — they function before JavaScript loads and enhance once it does — which makes actions a natural fit for sign-ups, comments, settings pages, and checkout steps that must not depend on client code succeeding.
+
+```tsx
+// app/blog/[slug]/actions.ts
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { requireUser } from '@/lib/auth';
+import { db } from '@/lib/db';
+
+export async function addComment(slug: string, formData: FormData) {
+  const user = await requireUser();
+  const body = String(formData.get('body') ?? '').trim();
+  if (body.length < 2 || body.length > 2000) {
+    throw new Error('Comment length is invalid.');
+  }
+  await db.comment.create({ data: { slug, body, authorId: user.id } });
+  revalidatePath(`/blog/${slug}`);
+}
+```
+
+The convenience carries a security obligation that cannot be overstated. A Server Action is mechanically a public endpoint: anyone can craft a request to it without ever seeing your form. Every action must authenticate the caller, authorize the specific operation, and validate every field, exactly as a hand-written API route would. Bound arguments passed from the client are untrusted input. The directive changes where code runs, not who can ask it to run.
+
+<Callout title="Treat every Server Action as a public API endpoint" tone="orange">
+Never assume an action is only called from your interface, and never trust identifiers bound into it from the browser. Re-check the session, re-check ownership of the record being changed, and validate inputs on the server. Most App Router security incidents are not framework flaws; they are actions written as if the form were a security boundary.
+</Callout>
+
+Route handlers cover the remaining server surface. A `route.ts` file exports functions named after HTTP methods and serves JSON APIs, webhooks, file downloads, and integrations that are not pages. Middleware runs before requests complete and is the place for redirects, rewrites, locale detection, and coarse authentication gates — but it runs in a restricted runtime and on every matched request, so it should stay thin and never become a second application server. Choosing among actions, route handlers, and middleware is mostly a question of audience: actions for your own forms, route handlers for other systems, middleware for request shaping.
+
+## Error handling, not-found, and resilience
+
+Each segment can declare an `error.tsx` boundary that catches rendering errors below it and shows a fallback with a retry, without taking down the layout above. A `not-found.tsx` handles the deliberate case: a slug that does not exist, a record that was deleted, a resource the visitor may not see. A `global-error.tsx` covers failures in the root layout itself. Because these files sit in the tree, resilience is scoped the way the interface is scoped — a broken recommendations panel shows its own fallback while the article beside it renders normally.
+
+This scoping is easy to underuse. Teams often build one global error page and stop, which means a failure in a sidebar widget blanks the whole screen. The better habit mirrors the loading-boundary habit: put error boundaries around independent sections whose failure should be contained, keep fallbacks honest and useful, and log the real error server-side with enough context to reproduce it. Resilience, like caching, is a design decision the router makes visible; it still has to be made.
+
+## Migrating, and when the App Router is the wrong tool
+
+Migration from the Pages Router can be incremental: the two routers coexist, and routes move one at a time. In practice the hard parts are rarely the file moves. They are the mental-model changes — data fetching leaving `getServerSideProps` and entering components, layouts replacing the custom App component, client boundaries appearing where everything used to be client code, and caching defaults that must be chosen deliberately. Teams that migrate route by route, starting with content-heavy pages where server rendering wins most, tend to fare better than teams attempting a flag-day rewrite.
+
+Honesty about limits matters too. A highly interactive tool — an editor, a design canvas, a real-time collaborative surface — gains less, because its tree is stateful all the way down and its data is already local; the App Router still works, but most of it will be Client Components and the server machinery adds ceremony. An offline-first application strains against a model that assumes a reachable server. A purely static site with no dynamic data may be served just as well by a simpler generator. And adopting the App Router means adopting Next.js opinions about caching, deployment, and rendering; teams that want a minimal router and nothing else should weigh that commitment openly.
+
+## Conclusion
+
+The App Router is best understood as a single tree that answers many questions at once. Folders say what the URLs are. Layouts say what persists. Special files say what loads, what fails, and what is missing. Server Components say what renders where the data lives, and the client directive says what must live in the browser. Caching layers say how fresh each route is, actions say how writes happen, and metadata exports say how the page describes itself to the world. None of these ideas is individually exotic; their power is that they compose, because they are all statements about the same segments. Learn to read that tree — to ask, for any behavior, which segment and which layer produced it — and the App Router stops feeling like a collection of conventions and starts feeling like what it is: routing, layout, data, and rendering designed as one system.
+
+<ToolBox tools={[{name:'Meta Tag Generator', href:'https://meridianparagon.com/meta-tag-generator', note:'Build correct title, description, and social tags for each route'}, {name:'Open Graph Preview', href:'https://meridianparagon.com/open-graph-preview', note:'Check how App Router pages look when shared'}, {name:'Robots and Sitemap Generator', href:'https://meridianparagon.com/robots-txt-sitemap-generator', note:'Prepare crawl files that match your route tree'}, {name:'Slug Generator', href:'https://meridianparagon.com/slug-generator', note:'Create clean dynamic-segment values for posts and products'}, {name:'CSS Grid and Flexbox Generator', href:'https://meridianparagon.com/css-grid-flexbox-generator', note:'Prototype layout shells before writing the components'}]} />

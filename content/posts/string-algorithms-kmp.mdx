@@ -1,0 +1,108 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# String Algorithms: KMP and Beyond
+
+Searching for a pattern inside a text is one of the oldest problems in computing, and one of the most quietly consequential. Every text editor's find function, every log pipeline scanning for an error signature, every intrusion-detection system matching attack payloads, every genome aligner looking for a gene sequence, and every database executing a LIKE query is, at its core, solving some version of the same problem: given a text of length n and a pattern of length m, find every position where the pattern occurs. The naive solution — try every alignment, compare character by character — is simple, often fast enough, and occasionally catastrophic: on adversarial or merely repetitive input it degrades to O(n·m) comparisons, which turns a millisecond search into a denial of service. The Knuth–Morris–Pratt algorithm, published in 1977, was the breakthrough that guaranteed linear time by refusing to ever re-examine a text character. It remains the foundation on which a whole family of string algorithms stands.
+
+This article builds that family from the ground up. We will start with the naive algorithm and see exactly where its quadratic worst case comes from. Then we will derive KMP properly: the prefix function, the automaton it defines, why the fallback rule is correct, and a clean implementation. From there we go beyond single-pattern search — to Boyer–Moore's sublinear skipping, Rabin–Karp's rolling hashes, Aho–Corasick's multi-pattern automaton, Z-algorithm and suffix structures, and the approximate matching used in spell checkers and bioinformatics. Along the way we will cover the practical questions that decide real performance: alphabet size, cache behavior, SIMD acceleration, streaming input, and why the algorithm your standard library ships is probably not the one in the textbook.
+
+<KeyTakeaways items={["Naive pattern matching costs O(n·m) in the worst case because a failed alignment throws away everything learned from the characters that did match.", "KMP precomputes a prefix function for the pattern so that on a mismatch, the search falls back to the longest prefix that is also a suffix of what has matched — the text pointer never moves backward.", "KMP runs in O(n + m) time and O(m) extra space, making it safe on repetitive, adversarial, and streaming input where naive search collapses.", "Boyer–Moore and its variants skip ahead using mismatch information and are often sublinear in practice, which is why grep-style tools favor them for large alphabets.", "Rabin–Karp replaces character comparison with rolling hashes, trading a small collision risk for simplicity and natural extension to multi-pattern and two-dimensional search.", "Aho–Corasick generalizes KMP's automaton to thousands of patterns at once, and suffix arrays, suffix automata, and edit-distance algorithms extend the toolkit to indexing and approximate matching."]} />
+
+## The naive algorithm and its quadratic trap
+
+The naive matcher is what everyone writes first. For each starting position i in the text, compare the pattern against the text substring beginning at i, character by character, until either the whole pattern matches or a mismatch occurs; then advance i by one and start over. On random text over a large alphabet this is genuinely fast: most alignments die on the first character, so the expected cost is close to O(n). The problem is structure. Consider searching for the pattern "aaaaab" in a text of a million "a" characters followed by a "b". At every alignment, the matcher successfully compares five "a"s, fails on the sixth character, shifts by one, and repeats the same five comparisons it just performed. The total work approaches n·m — for a pattern of length 1,000 in a text of length 1,000,000, that is a billion comparisons to learn something the first alignment nearly established.
+
+This is not a contrived pathology. Repetitive structure is everywhere: DNA sequences over a four-letter alphabet, log files full of timestamps and repeated field names, minified code, base64 payloads, whitespace-heavy documents, and — most dangerously — attacker-controlled input, where quadratic string matching has repeatedly served as a denial-of-service vector in parsers and filters. The deep flaw of the naive algorithm is amnesia. When an alignment matches k characters and then fails, those k matched characters contain information about where the next plausible alignment could begin. The naive algorithm discards all of it. Every serious string algorithm is, in one way or another, a scheme for remembering and exploiting that information.
+
+## The insight: borders and the prefix function
+
+KMP's key observation is about self-overlap. Suppose the pattern is "ababaca" and we have matched "ababab" against the text before hitting a mismatch. The matched text ends with "abab", which is also a prefix of the pattern. So instead of restarting from scratch, we can shift the pattern so that its "abab" prefix aligns with the suffix we have already seen, and continue comparing from there — without backing up in the text and without rechecking characters we know match. In general, when a mismatch occurs after matching k characters, the right fallback is the length of the longest proper prefix of the pattern that is also a suffix of the k matched characters. A string that is both a prefix and a suffix of another is called a border, and the entire algorithm rests on precomputing, for every prefix of the pattern, its longest border.
+
+That precomputation is the **prefix function**, usually written π. For each position i in the pattern, π[i] is the length of the longest proper border of the prefix ending at i. For "ababaca", π is [0, 0, 1, 2, 3, 0, 1]: the prefix "abab" has border "ab" of length 2, "ababa" has border "aba" of length 3, and so on. The elegant part is that π can be computed by running the matching process on the pattern against itself, in O(m) time, using the same fallback logic. Once π exists, searching is a single left-to-right pass: maintain j, the length of the current partial match; for each text character, while j is positive and the next pattern character does not match, set j to π[j−1]; if it matches, increment j; if j reaches m, a match ends at the current position, and j falls back to π[j−1] so overlapping occurrences are still found.
+
+```python
+def prefix_function(p):
+    pi = [0] * len(p)
+    j = 0
+    for i in range(1, len(p)):
+        while j > 0 and p[i] != p[j]:
+            j = pi[j - 1]
+        if p[i] == p[j]:
+            j += 1
+        pi[i] = j
+    return pi
+
+def kmp_search(text, pattern):
+    if not pattern:
+        return []
+    pi = prefix_function(pattern)
+    matches, j = [], 0
+    for i, ch in enumerate(text):
+        while j > 0 and ch != pattern[j]:
+            j = pi[j - 1]
+        if ch == pattern[j]:
+            j += 1
+        if j == len(pattern):
+            matches.append(i - len(pattern) + 1)
+            j = pi[j - 1]   # allow overlapping matches
+    return matches
+
+# kmp_search("abababaca", "ababaca") -> [2]
+# prefix_function("ababaca")        -> [0, 0, 1, 2, 3, 0, 1]
+```
+
+Why is this linear, given the inner while loop? The standard argument is amortized: j increases by at most one per text character, so it can increase at most n times in total; every fallback strictly decreases j, so the total number of fallbacks across the whole search is also bounded by n. Each character therefore costs O(1) amortized work, the text pointer never retreats, and the algorithm needs only O(m) extra memory for π. That last pair of properties — single pass, no backtracking — makes KMP naturally streaming-friendly: text can arrive in chunks from a network socket or a file too large for memory, and the matcher carries only the current j and the pattern between chunks. It also makes KMP's running time essentially independent of input structure, which is the property you want when the input is adversarial.
+
+Viewed differently, KMP builds a finite automaton whose states are "the longest prefix of the pattern that is a suffix of everything seen so far," with π defining the failure transitions. This automaton viewpoint is more than a curiosity. It is the bridge to Aho–Corasick, to regex engines built on automata theory, and to the deep connection between string matching and formal language theory: a pattern is a tiny regular language, and searching is running its automaton over the text.
+
+<Callout title="The prefix function is the algorithm">
+Everything else in KMP is bookkeeping. The prefix function encodes, for every possible partial match, exactly how much of that match can be salvaged after a failure — the longest border. Once you see that a mismatch does not erase information but transforms it, the linear-time guarantee stops looking like a trick and starts looking inevitable. The same border-chasing idea reappears in the Z-algorithm, in string period finding, and in compressors that hunt for repeated substrings.
+</Callout>
+
+## Boyer–Moore: winning by skipping
+
+KMP reads every character. Boyer–Moore, also published in 1977, asks a ruder question: why read them at all? It aligns the pattern and compares from the pattern's end backward. When a mismatch occurs, two heuristics compute how far the pattern can safely jump. The **bad-character rule** looks at the text character that caused the mismatch: if that character does not occur in the pattern, the pattern can jump entirely past it; if it does occur, the pattern shifts to align its last occurrence with that position. The **good-suffix rule** uses the suffix that did match, much like KMP's borders, to compute a safe shift. Taking the larger of the two shifts means that on natural-language text with a long pattern, most alignments are rejected by a single comparison and the pattern leaps forward several characters at a time — the algorithm examines a fraction of the text, giving sublinear practical performance that KMP cannot match.
+
+The trade-offs are real, though. Boyer–Moore needs random access to the text (it jumps around), its worst case requires the good-suffix rule or a Galil-style fix to stay linear, and on small alphabets like DNA its skipping power evaporates because every character occurs in every pattern. Simplified variants — Boyer–Moore–Horspool, which uses only the bad-character rule, and Sunday's quick search — are what many libraries actually ship, because they are short, cache-friendly, and fast on typical data. The lesson generalizes: asymptotic guarantees and practical speed are different axes, and the right algorithm depends on alphabet size, pattern length, and whether the input can be trusted.
+
+Before choosing an algorithm, it helps to experiment on realistic data: [test a regular expression against sample log lines](https://meridianparagon.com/regex-tester) to see how pattern structure affects match behavior, and [run a find-and-replace pass over a document](https://meridianparagon.com/find-and-replace) to feel how occurrence density changes the cost profile. Both are in the free [developer tools](https://meridianparagon.com/category/dev-tools) collection on MeridianParagon, and both make the abstract trade-offs in this article tangible in about thirty seconds.
+
+## Rabin–Karp: matching by fingerprint
+
+Rabin–Karp takes yet another angle: instead of comparing characters, compare hashes. Compute a hash of the pattern, then slide a window of the same length across the text, maintaining the window's hash in O(1) per step with a rolling hash — subtract the contribution of the character leaving the window, shift, and add the character entering. When the window hash equals the pattern hash, verify character by character to rule out a collision. With a good hash function, collisions are rare, verification is almost never triggered, and the expected running time is O(n + m). The worst case remains quadratic under adversarial collisions, which is why production uses either large-modulus or randomized hashing, or treats a hash match as definitive when the collision probability is engineered below hardware error rates.
+
+The fingerprint idea pays off most where character comparison does not generalize. Searching for any of a thousand patterns of the same length is just a set of hashes and one pass. Two-dimensional pattern matching, plagiarism detection over token streams, and rsync-style block matching all reduce to rolling fingerprints. The same mathematics underlies content-defined chunking in backup systems and the Rabin fingerprint used in deduplication: slide a window, hash it, and let the hash values themselves decide boundaries. KMP is the better single-pattern exact matcher; Rabin–Karp is the more flexible primitive.
+
+| Algorithm | Preprocessing | Worst case | Extra space | Best suited for |
+| --- | --- | --- | --- | --- |
+| Naive | None | O(n·m) | O(1) | Short patterns, trusted input |
+| KMP | O(m) prefix function | O(n + m) | O(m) | Streaming, adversarial or repetitive text |
+| Boyer–Moore | O(m + alphabet) shift tables | O(n + m) with good-suffix rule | O(m + alphabet) | Long patterns, large alphabets, in-memory text |
+| Rabin–Karp | O(m) pattern hash | O(n·m) adversarial, O(n + m) expected | O(1) per pattern | Many patterns, 2D search, fingerprinting |
+| Aho–Corasick | O(total pattern length) automaton | O(n + matches) | O(total pattern length) | Thousands of patterns in one pass |
+| Z-algorithm | O(n + m) on pattern + separator + text | O(n + m) | O(n + m) | Prefix analysis, period and border problems |
+
+## Many patterns at once: Aho–Corasick
+
+Real systems rarely search for one pattern. An intrusion-detection system matches thousands of attack signatures against every packet; a content filter scans for a dictionary of banned terms; a genomics pipeline looks for many known motifs at once. Running KMP once per pattern multiplies the cost by the number of patterns, which is exactly what Aho–Corasick (1975) avoids. It builds a trie of all patterns, then adds failure links — the multi-pattern generalization of KMP's prefix function — connecting each trie node to the node representing the longest proper suffix of its string that is also a prefix of some pattern. Scanning the text then means walking the automaton character by character, following failure links on mismatches, and reporting every pattern that ends at the current state. Total cost is O(n + total matches), independent of how many patterns are in the dictionary. This is the algorithm inside Snort and Suricata rules engines, inside many antivirus scanners, and inside the multi-string search modes of tools like ripgrep when fixed-string alternatives are given. If KMP is an automaton for one pattern, Aho–Corasick is the same idea compiled for a whole dictionary, and it is arguably the most industrially important string algorithm of all.
+
+## Indexing the text instead: suffix structures
+
+Every algorithm so far preprocesses the pattern and scans the text, which is right when the text is seen once. When the text is fixed and queries are many — a search engine over a corpus, a genome queried by millions of reads — the economics invert: preprocess the text into an index, then answer each pattern query in time proportional to the pattern, not the text. **Suffix arrays** sort all suffixes of the text; a pattern then corresponds to a contiguous range of the array, found by binary search in O(m log n), with the array itself buildable in O(n) or O(n log n) and compact enough for genome-scale data, especially alongside the Burrows–Wheeler transform in FM-indexes, which power aligners like Bowtie and BWA. **Suffix automata** and suffix trees answer substring questions in O(m) with richer structure at higher memory cost. The Z-algorithm sits between the worlds: concatenating pattern, a separator, and text, it computes for every position the longest prefix match starting there, which solves single-pattern search and a family of border and periodicity problems in one linear pass. Choosing between scanning and indexing is really choosing which side of the problem you can afford to preprocess — a decision that recurs throughout systems design, from database indexes to CDN caches.
+
+## Approximate matching: when exact is not enough
+
+Finally, many real searches tolerate errors. A spell checker wants dictionary words within a small edit distance; a DNA aligner wants approximate occurrences allowing substitutions and insertions; a fuzzy finder in an editor wants subsequence matches scored by proximity. The classical tool is dynamic programming over edit distance — Levenshtein distance computed with the Wagner–Fischer algorithm in O(n·m) — and its bit-parallel descendants, such as Myers' algorithm, which processes a whole pattern against the text using machine-word bit operations and runs orders of magnitude faster in practice. The k-difference problem, finding pattern occurrences within k edits anywhere in a text, is solved by combining DP columns with the same automaton thinking that underlies KMP: each column of the DP table is a state, and scanning the text transitions between states. Approximate matching is where string algorithms meet their limits and their most valuable applications at once, from typo-tolerant search boxes to CRISPR guide-RNA off-target analysis.
+
+Modern exact matching has also absorbed hardware realities. SIMD implementations compare 16 or 32 bytes at once, using techniques like searching for a rare pair of pattern bytes with vector shuffles before verifying candidates; algorithms such as Two-Way (used in glibc's memmem) guarantee linear time with O(1) extra space by splitting the pattern at its critical factorization; and Crochemore–Perrin style methods remind us that the theory did not stop in 1977. When you call a substring search in a standard library today, you are likely running something far more engineered than textbook KMP — but engineered on exactly the foundations KMP established: never waste information, never re-examine what you have already understood.
+
+<Callout title="Pick by input, not by habit" tone="orange">
+Short pattern, trusted text, in memory: the library search is fine. Streaming or adversarial input: KMP's guarantee earns its keep. Long pattern over a large alphabet: Boyer–Moore skipping wins. Thousands of patterns: Aho–Corasick. Fixed text, endless queries: build a suffix index. The algorithms are not rivals; they are points in a design space defined by alphabet, pattern count, memory, and trust.
+</Callout>
+
+## Conclusion
+
+String matching looks trivial until repetitive structure, adversarial input, or sheer scale exposes the naive algorithm's amnesia. KMP's answer — precompute the pattern's borders, fall back instead of restarting, and never move backward in the text — delivered the first clean linear-time guarantee and, just as importantly, the automaton viewpoint that organizes everything after it. Boyer–Moore trades the guarantee's strictness for skipping speed, Rabin–Karp trades character comparisons for fingerprints, Aho–Corasick scales the automaton to whole dictionaries, suffix structures invert the problem into indexing, and edit-distance methods relax exactness itself. Understanding KMP deeply is therefore not an exercise in nostalgia. It is the entry point to the design space every search box, scanner, aligner, and log pipeline still lives in — and the prefix function, that small table of borders, remains one of the most elegant ideas in all of computer science.
+
+<ToolBox tools={[{name:'Regex Tester', href:'https://meridianparagon.com/regex-tester', note:'Experiment with pattern structure against sample text before coding a matcher'}, {name:'Find and Replace', href:'https://meridianparagon.com/find-and-replace', note:'See how occurrence density and overlap behave on real documents'}, {name:'Text Diff', href:'https://meridianparagon.com/text-diff', note:'Compare expected and actual match output when testing a search implementation'}, {name:'Word Counter', href:'https://meridianparagon.com/word-counter', note:'Measure text and pattern lengths when estimating matching cost'}, {name:'Code Diff Checker', href:'https://meridianparagon.com/code-diff-checker', note:'Review changes between naive and KMP implementations side by side'}]} />
