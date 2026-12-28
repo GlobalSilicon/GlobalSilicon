@@ -117,6 +117,8 @@ FULL OUTER JOIN orders o
 
 Six rows, the union of the left and right results. Full outer join shines in reconciliation: comparing two systems that should agree, merging a legacy table with its replacement, or finding every discrepancy between expected and actual records. Rows with NULL on one side are exactly the mismatches. One caution: not every database supports it directly — MySQL famously lacks FULL OUTER JOIN, and the standard workaround is a UNION of a left join and a right join. PostgreSQL, SQL Server, Oracle, and SQLite in recent versions support it natively.
 
+Reading about it is only half the work — try it. Open the [CSV to JSON](https://meridianparagon.com/csv-to-json) and run a few examples of your own, then use the [JSON to CSV](https://meridianparagon.com/json-to-csv) to explore the neighbouring cases this article describes. They sit alongside hundreds of other free [calculators](https://meridianparagon.com/category/calculators) at [MeridianParagon](https://meridianparagon.com).
+
 ## CROSS JOIN: every combination, no condition
 
 A cross join pairs every left row with every right row, producing the Cartesian product. With four customers and four orders, that is sixteen rows, most of them meaningless. There is no ON condition, because there is nothing to match on.

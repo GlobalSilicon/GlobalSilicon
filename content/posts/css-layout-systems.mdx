@@ -83,6 +83,8 @@ Grid also handles alignment with the same vocabulary as Flexbox — `justify-ite
 
 Overlap is worth a note: because Grid items can be assigned to the same cell, layering a caption over an image or a badge over a card corner needs no absolute positioning, and the layered elements still participate in sizing. It is a small thing that removes a whole category of magic-number positioning.
 
+Theory sticks better with practice: keep the [Gradient Maker](https://meridianparagon.com/gradient-maker) open while you read and test each claim, and reach for the [Color Picker](https://meridianparagon.com/color-picker) when you want to push further. Both come from the free [image tools](https://meridianparagon.com/category/image-tools) library at [MeridianParagon](https://meridianparagon.com).
+
 ## Container queries: components that know their own size
 
 Media queries made responsive design possible, but they have a structural flaw for component-based development: they measure the viewport, while components live in containers. The same product card might appear in a 320-pixel sidebar, a 720-pixel content column, and a full-width hero slot, on the same screen at the same time. A media query cannot distinguish those cases, so teams historically built separate variants or resorted to JavaScript resize observers. Container queries remove the flaw. You declare an element as a containment context, and descendants can query its size:

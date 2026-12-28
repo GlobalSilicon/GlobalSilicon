@@ -60,6 +60,8 @@ Automata-based engines take the other road. They compile the pattern into a fini
 | Safe for untrusted patterns | No, without limits or timeouts | Yes, by design |
 | Best fit | Application code, rich matching | Infrastructure, user-supplied patterns |
 
+Reading about it is only half the work — try it. Open the [Regex Tester](https://meridianparagon.com/regex-tester) and run a few examples of your own, then use the [Find and Replace](https://meridianparagon.com/find-and-replace) to explore the neighbouring cases this article describes. They sit alongside hundreds of other free [developer tools](https://meridianparagon.com/category/dev-tools) at [MeridianParagon](https://meridianparagon.com).
+
 ## Catastrophic backtracking and ReDoS
 
 The classic failure looks innocent. A validation pattern such as `^(\w+\s?)*$` — word characters and optional spaces, repeated — seems to describe a list of words. Feed it a long string of word characters ending in a character that cannot match, such as an exclamation mark, and the engine must try every way of dividing the string among the repetitions before it can report failure. The number of divisions doubles with each character. Thirty characters can mean billions of steps; forty can mean a process that effectively never finishes. When an attacker can supply that input, the result is a regular-expression denial of service, or ReDoS, and it has caused real outages at large companies, including a well-known 2019 incident where a single regex in a web application firewall took down a major network's edge for roughly half an hour.

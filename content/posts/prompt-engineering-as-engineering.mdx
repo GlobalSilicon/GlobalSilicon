@@ -58,6 +58,8 @@ The third is retrieval. A model cannot know your documentation, your prices, or 
 | Retrieval grounding | Fabricated facts about your data | Indexing pipeline; retrieval quality work |
 | Guardrails and validation | Unsafe or invalid actions downstream | False positives; escalation paths |
 
+Theory sticks better with practice: keep the [JSON Validator](https://meridianparagon.com/json-validator) open while you read and test each claim, and reach for the [Text Diff](https://meridianparagon.com/text-diff) when you want to push further. Both come from the free [calculators](https://meridianparagon.com/category/calculators) library at [MeridianParagon](https://meridianparagon.com).
+
 ## Evals: the test suite prompts were missing
 
 The defining practice of prompt engineering as engineering is evaluation. Without evals, every prompt change is a guess and every model upgrade is a leap of faith. An eval set is a collection of representative inputs with expected behavior — exact answers where the task is deterministic, rubrics where it is qualitative — run automatically against the current prompt and model. A change ships when it improves the score without regressing the cases that matter, exactly as a code change ships when the tests pass.

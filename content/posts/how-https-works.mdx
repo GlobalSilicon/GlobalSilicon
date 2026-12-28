@@ -71,6 +71,8 @@ console.log(data);
 
 That invisibility is the design goal. Developers get a secure channel by using an https URL, and the complexity lives in heavily audited libraries rather than in every application.
 
+If you want to see these ideas in action rather than just on the page, the [Bcrypt Generator](https://meridianparagon.com/bcrypt-generator) is a good place to start, and the [Password Strength Checker](https://meridianparagon.com/password-strength-checker) covers the next step. More free [image tools](https://meridianparagon.com/category/image-tools) like these are collected on MeridianParagon.
+
 ## Certificates in practice: issuance, expiry, revocation
 
 Operating HTTPS well is mostly certificate lifecycle management. Certificates expire, deliberately: lifetimes have shrunk from years to months, with ninety days now common, limiting the damage from a compromised key and forcing automation. Automation through the ACME protocol, used by Let's Encrypt and others, lets servers request, prove control, install, and renew certificates without human involvement. The classic HTTPS outage is not a cryptographic failure; it is an expired certificate nobody renewed, turning a healthy site into a browser warning page. Monitoring expiry and automating renewal are unglamorous and essential.

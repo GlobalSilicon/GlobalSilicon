@@ -61,6 +61,8 @@ Two details in that example carry outsized weight. The base image tag, python:3.
 Deleting a container loses its writable layer; the image remains, ready to start fresh containers. Anything you need to keep — database files, uploads, logs — must live outside the container in a volume, or it vanishes with the container. Treating containers as disposable is a feature: it forces state to be explicit.
 </Callout>
 
+If you want to see these ideas in action rather than just on the page, the [API Tester](https://meridianparagon.com/api-tester) is a good place to start, and the [JSON to YAML](https://meridianparagon.com/json-to-yaml) covers the next step. More free [video tools](https://meridianparagon.com/category/video-tools) like these are collected on MeridianParagon.
+
 ## Running containers: ports, volumes, and configuration
 
 A container's network namespace isolates it by default. Publishing a port maps a host port to a container port, which is how a service inside becomes reachable from outside; containers that only talk to each other can stay unpublished on a private network and refer to each other by name through built-in DNS. This name-based discovery is what makes multi-container setups feel like a small, self-describing network rather than a pile of IP addresses.

@@ -66,6 +66,8 @@ The same pattern appears in disguise everywhere. Per-thread statistics stored in
 
 It is worth distinguishing false sharing from true sharing. In true sharing, threads really do contend for the same variable, such as a single global atomic counter, and the fix is algorithmic: shard the counter, batch updates, or accept the contention. In false sharing, the contention is an artifact of layout, and the fix is to change the layout so the variables no longer share a line. Confusing the two leads people to add locks or redesign algorithms when a few bytes of padding would have solved the problem.
 
+Reading about it is only half the work — try it. Open the [Scientific Calculator](https://meridianparagon.com/scientific-calculator) and run a few examples of your own, then use the [Number Base Converter](https://meridianparagon.com/number-base-converter) to explore the neighbouring cases this article describes. They sit alongside hundreds of other free [PDF tools](https://meridianparagon.com/category/pdf-tools) at [MeridianParagon](https://meridianparagon.com).
+
 ## The fix: padding, alignment, and separation
 
 The direct cure is to give each hot, independently written variable its own cache line. In C++17 and later, `alignas` expresses this cleanly, and `std::hardware_destructive_interference_size` names the minimum separation the implementation recommends, typically 64 or 128 bytes:

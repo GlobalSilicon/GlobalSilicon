@@ -64,6 +64,8 @@ Parsers are built from a grammar: formal rules describing how constructs combine
 A sentence can be grammatical and still be nonsense. Parsing checks grammar; the next act checks meaning. Most compiler error messages you have cursed at come from one of these two stages, and knowing which helps you read them.
 </Callout>
 
+A quick way to make this concrete is to experiment as you read: the [Binary Hex Text Converter](https://meridianparagon.com/binary-hex-text-converter) lets you try the core idea hands-on, and the [JSON to TypeScript](https://meridianparagon.com/json-to-typescript) is a natural companion for checking your understanding. Both are part of the free [video tools](https://meridianparagon.com/category/video-tools) collection on MeridianParagon.
+
 ## Act III: Semantic analysis — does it mean anything
 
 Semantic analysis walks the AST and answers the questions grammar cannot. Name resolution determines what each identifier refers to, respecting scope: the `i` inside the loop is the loop variable, `total` is the local declared above, and `n` is the parameter. A symbol table records declarations as scopes are entered and exited. Type checking verifies that operations make sense — that we are not adding an integer to a function, assigning a string to an `int`, or returning the wrong type. In languages with inference, like Rust, TypeScript, or Haskell, this stage also deduces types the programmer never wrote, which is why those compilers can reject a type error three functions away from where you introduced it.

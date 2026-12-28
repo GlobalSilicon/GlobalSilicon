@@ -82,6 +82,8 @@ The practical hazards are recursion depth and state coloring. A path graph of a 
 | Dijkstra | Priority queue by distance | Non-negative | Cheapest paths from a source | O((V + E) log V) |
 | A* | Priority queue by distance + heuristic | Non-negative | Cheapest path to one goal | O((V + E) log V), usually far fewer nodes |
 
+If you want to see these ideas in action rather than just on the page, the [Random Number Generator](https://meridianparagon.com/random-number-generator) is a good place to start, and the [CSV to JSON](https://meridianparagon.com/csv-to-json) covers the next step. More free [image tools](https://meridianparagon.com/category/image-tools) like these are collected on MeridianParagon.
+
 ## Dijkstra's algorithm: BFS grows up
 
 Real routes have unequal costs: one road is a motorway, another is a mountain pass. Dijkstra's algorithm, published by Edsger Dijkstra in 1959, handles non-negative weights by generalizing the BFS idea. Instead of expanding nodes in order of hop count, it always expands the unvisited node with the smallest known total distance from the source, using a priority queue. When a node is pulled from the queue with the smallest tentative distance, that distance is final — no alternative route could beat it, because any other path would have to leave the settled region through a node whose distance is already at least as large, and edge weights cannot be negative to claw the difference back. That invariant, settled nodes stay settled, is the whole proof in one sentence, and it is also why negative edges break the algorithm: a later negative edge could undercut a distance already declared final.

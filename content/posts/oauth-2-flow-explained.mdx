@@ -70,6 +70,8 @@ ID tokens, from OpenID Connect, are JWTs about the authentication event: who the
 | Refresh token | Obtain new access tokens | Days to months, rotated | Token endpoint only |
 | ID token (OIDC) | Prove who authenticated | Minutes | The client itself |
 
+Reading about it is only half the work — try it. Open the [Random String Generator](https://meridianparagon.com/random-string-generator) and run a few examples of your own, then use the [URL Encoder](https://meridianparagon.com/url-encoder) to explore the neighbouring cases this article describes. They sit alongside hundreds of other free [image tools](https://meridianparagon.com/category/image-tools) at [MeridianParagon](https://meridianparagon.com).
+
 ## Scopes, consent, and least privilege
 
 Scopes name the permissions being requested — read a profile, read email, write to a calendar — and the consent screen is where the user agrees to them. Good scope design is least privilege applied to delegation: request only what the feature needs, ask for more later when a feature requires it rather than everything up front, and make scope descriptions honest enough that a user can make a real decision. From the resource server's side, scopes must be enforced on every request, not assumed from the fact that a token is valid; a token scoped for reading must not be able to write, and audience validation must ensure a token minted for one API is rejected by another.

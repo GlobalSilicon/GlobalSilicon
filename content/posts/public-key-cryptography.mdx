@@ -77,6 +77,8 @@ Key agreement is what actually protects your web traffic. In TLS 1.3, your brows
 
 The word "ephemeral" carries a crucial property: forward secrecy. Session secrets are generated fresh and discarded, so stealing the server's long-term key later does not decrypt recordings of past sessions — a property older RSA key transport lacked, which is why TLS 1.3 removed it. Always ask not only "is it encrypted?" but "what does a future key compromise reveal about the past?"
 
+Reading about it is only half the work — try it. Open the [SHA Hash Generator](https://meridianparagon.com/sha-hash-generator) and run a few examples of your own, then use the [HMAC Generator](https://meridianparagon.com/hmac-generator) to explore the neighbouring cases this article describes. They sit alongside hundreds of other free [developer tools](https://meridianparagon.com/category/dev-tools) at [MeridianParagon](https://meridianparagon.com).
+
 ## Digital signatures in depth
 
 A digital signature scheme has three algorithms: generate a key pair, sign a message with the private key, and verify with the public key. In practice you never sign a whole document directly. You hash it first with a function such as SHA-256, producing a short fixed-length digest, and sign the digest. Verification re-hashes the document and checks the signature against that digest. Change one bit of the document and the digest changes completely, so the signature fails. This construction delivers three properties at once: authenticity (only the key holder could sign), integrity (any alteration is detected), and non-repudiation (the signer cannot plausibly deny signing, assuming the key stayed secret).

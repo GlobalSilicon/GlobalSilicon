@@ -66,6 +66,8 @@ B finishes at 7, C at 10, A at 30. Everyone made progress early;
 nobody waited 24 ms just to start.
 ```
 
+Reading about it is only half the work — try it. Open the [Chmod Calculator](https://meridianparagon.com/chmod-calculator) and run a few examples of your own, then use the [Cron Expression Explainer](https://meridianparagon.com/cron-expression-explainer) to explore the neighbouring cases this article describes. They sit alongside hundreds of other free [PDF tools](https://meridianparagon.com/category/pdf-tools) at [MeridianParagon](https://meridianparagon.com).
+
 ## How modern schedulers actually work
 
 **Linux** long used the Completely Fair Scheduler (CFS), built on an elegant idea: track each thread's virtual runtime — actual CPU time scaled by its priority weight — and always run the thread with the smallest virtual runtime, kept in a red-black tree. Over any window, threads receive CPU in proportion to their weights, approximating an ideal fluid machine where everyone runs simultaneously at fractional speed. CFS was fair but could let latency-sensitive threads wait behind their fair share. Its successor, EEVDF (Earliest Eligible Virtual Deadline First), adopted in Linux 6.6, adds per-thread deadlines derived from requested slice sizes, so a thread that wants short, frequent slices gets lower latency while long-term fairness is preserved. Linux also has real-time classes (SCHED_FIFO, SCHED_RR) that preempt normal work entirely, and a deadline class (SCHED_DEADLINE) where tasks declare period and budget and the kernel admits them only if the math works.

@@ -79,6 +79,8 @@ Production systems almost always combine them: invalidate explicitly on writes f
 
 Eviction is the other half of expiration. When a cache fills, something must leave. Least-recently-used (LRU) eviction assumes recent access predicts future access, which is usually right. Least-frequently-used protects consistently popular items from one-off scans. Redis offers several policies; the practical advice is to size the cache so eviction is rare for your hot set, monitor evictions as a capacity signal, and set TTLs so garbage expires on its own instead of crowding out useful entries.
 
+If you want to see these ideas in action rather than just on the page, the [CSS Minifier](https://meridianparagon.com/css-minifier) is a good place to start, and the [JSON Formatter](https://meridianparagon.com/json-formatter) covers the next step. More free [video tools](https://meridianparagon.com/category/video-tools) like these are collected on MeridianParagon.
+
 ## The thundering herd and other stampedes
 
 Imagine a celebrity posts a link to your site. A cache entry for that page expires at the exact moment ten thousand requests arrive. All ten thousand miss, all ten thousand query the database simultaneously, and the database falls over — precisely when traffic is highest. This is the cache stampede, and it has standard defenses.

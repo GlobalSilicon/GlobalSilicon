@@ -84,6 +84,8 @@ CREATE INDEX idx_orders_customer_created_covering
 
 Now the recent-orders query reads only the index. The trade-off is size: every included column makes the index bigger, slower to update, and less likely to stay cached. Covering indexes are a scalpel for your few most frequent queries, not a default for everything. A useful rule of thumb is to cover queries that run thousands of times per minute and return few rows, and to leave the rest lean.
 
+If you want to see these ideas in action rather than just on the page, the [SQL Formatter](https://meridianparagon.com/sql-formatter) is a good place to start, and the [Code Diff Checker](https://meridianparagon.com/code-diff-checker) covers the next step. More free [developer tools](https://meridianparagon.com/category/dev-tools) like these are collected on MeridianParagon.
+
 ## Why your existing index is being ignored
 
 The most frustrating performance bug is the index that exists and is still not used. There are a handful of recurring causes, and recognizing them will save you hours.

@@ -67,6 +67,8 @@ Roll CSP out in report-only mode first (`Content-Security-Policy-Report-Only`) t
 Encode on output, for the specific context, as close to the sink as possible. Data stored in your database should be the true value; the same name may later appear in HTML, in a JSON API, in an email, and in a PDF, each needing different treatment. Encoding on input corrupts data and still misses contexts.
 </Callout>
 
+Theory sticks better with practice: keep the [HTML Entity Encoder](https://meridianparagon.com/html-entity-encoder) open while you read and test each claim, and reach for the [API Tester](https://meridianparagon.com/api-tester) when you want to push further. Both come from the free [developer tools](https://meridianparagon.com/category/dev-tools) library at [MeridianParagon](https://meridianparagon.com).
+
 ## CSRF: when the browser acts without intent
 
 CSRF exploits ambient authority: the browser automatically attaches cookies to requests to a site, including requests initiated by other sites. If a state-changing action can be triggered by a simple request — a GET that deletes something, or a form POST with predictable fields — an attacker page can trigger it in a logged-in victim's browser:

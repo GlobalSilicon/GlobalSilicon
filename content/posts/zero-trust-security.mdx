@@ -72,6 +72,8 @@ Machine identity is equally important and often neglected. Services, containers,
 
 Authorization then decides what an authenticated identity may do, and here least privilege is enforced through role design, attribute-based policies, and just-in-time elevation. The goal is that no identity — human or machine — holds powerful standing permissions it uses rarely. Access reviews, entitlement cleanup, and automatic expiry of unused grants keep privilege from accumulating silently, which it always does without counterpressure.
 
+Reading about it is only half the work — try it. Open the [Subnet Calculator](https://meridianparagon.com/subnet-calculator) and run a few examples of your own, then use the [SSL Checker](https://meridianparagon.com/ssl-checker) to explore the neighbouring cases this article describes. They sit alongside hundreds of other free [calculators](https://meridianparagon.com/category/calculators) at [MeridianParagon](https://meridianparagon.com).
+
 ## Devices, networks, and microsegmentation
 
 Identity says who is asking; device posture says what they are asking from. A request from a managed laptop with disk encryption, current patches, endpoint detection running, and a valid device certificate is materially different from the same credentials presented by an unknown machine. Zero trust systems ingest posture from device management and endpoint security tools and fold it into policy: compliant devices get full access, unknown devices get browser-only access to low-sensitivity apps or nothing at all. This is also what finally breaks the value of a stolen password — the attacker has the credential but not the compliant device.

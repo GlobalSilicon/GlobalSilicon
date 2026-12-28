@@ -53,6 +53,8 @@ Real training rarely computes the gradient over the entire dataset before steppi
 A gradient computed on a small random batch is an imperfect compass, but it is cheap and its errors average out over many steps. The jitter also acts like a mild regularizer, biasing the search toward broad, flat valleys — and flat valleys tend to keep working when the data shifts slightly, which real data always does.
 </Callout>
 
+If you want to see these ideas in action rather than just on the page, the [Average Mean Median Mode Calculator](https://meridianparagon.com/average-mean-median-mode-calculator) is a good place to start, and the [CSV to JSON](https://meridianparagon.com/csv-to-json) covers the next step. More free [developer tools](https://meridianparagon.com/category/dev-tools) like these are collected on MeridianParagon.
+
 ## Step four: backpropagation — assigning blame efficiently
 
 Everything above depends on knowing the gradient for every weight, and a naive approach is absurd: perturb each of a billion weights one at a time and re-measure the loss. Backpropagation computes all gradients in roughly the cost of two forward passes, using the chain rule from calculus. The insight is that the network is a composition of functions, and the derivative of a composition factors into a product of local derivatives. Working backward from the loss, each layer receives a signal saying how the loss changes with respect to that layer's outputs, multiplies it by local derivatives it can compute from the activations saved during the forward pass, and passes signals further back to the previous layer and sideways into its own weights.

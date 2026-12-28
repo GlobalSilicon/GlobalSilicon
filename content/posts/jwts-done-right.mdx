@@ -79,6 +79,8 @@ Where immediate revocation is a hard requirement — an administrator disabling 
 | Denylist by `jti` | Until token expiry | Yes, per token | Small store; only for exceptional revocations |
 | Token version per user | Until changed | Yes, all tokens at once | One integer comparison; good for password changes |
 
+If you want to see these ideas in action rather than just on the page, the [HMAC Generator](https://meridianparagon.com/hmac-generator) is a good place to start, and the [JWT Decoder](https://meridianparagon.com/jwt-decoder) covers the next step. More free [calculators](https://meridianparagon.com/category/calculators) like these are collected on MeridianParagon.
+
 ## Where the token lives: storage in the browser
 
 For browser applications, token storage is a genuine trade-off between two attack classes. Tokens in `localStorage` or `sessionStorage` are readable by any JavaScript running on the page, so a single cross-site scripting flaw — in your code or any dependency — hands attackers a token they can replay from anywhere until it expires. Tokens in cookies can be marked `HttpOnly`, which hides them from JavaScript entirely, but cookies are sent automatically, which reopens cross-site request forgery. The modern resolution is an `HttpOnly`, `Secure`, `SameSite=Lax` (or `Strict` where feasible) cookie for the refresh token, short-lived access tokens kept in memory, and CSRF defenses — SameSite plus, for sensitive actions, an anti-CSRF token or a custom header check — on state-changing requests.

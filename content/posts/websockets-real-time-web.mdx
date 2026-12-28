@@ -71,6 +71,8 @@ socket.addEventListener('close', (event) => {
 The deepest shift WebSockets demand is mental. HTTP code is organized around requests with responses; WebSocket code is organized around a stream of typed events arriving at unpredictable times. Design the event vocabulary first — names, payloads, versioning, error events — and treat it as a public API, because mobile clients in the wild will speak old versions of it for months.
 </Callout>
 
+A quick way to make this concrete is to experiment as you read: the [HTTP Status Code Reference](https://meridianparagon.com/http-status-code-reference) lets you try the core idea hands-on, and the [UUID Generator](https://meridianparagon.com/uuid-generator) is a natural companion for checking your understanding. Both are part of the free [video tools](https://meridianparagon.com/category/video-tools) collection on MeridianParagon.
+
 ## Staying alive: heartbeats, timeouts, and reconnection
 
 A persistent connection is only useful if both sides know it is still alive, and TCP alone will not tell you quickly. A phone that drives into a tunnel, a laptop that sleeps, or a NAT gateway that silently expires its mapping can leave a connection half-open: the server believes the client is present, writes into the void, and learns the truth minutes later, if ever. Meanwhile load balancers and proxies impose idle timeouts — often 60 seconds — that kill quiet connections outright.

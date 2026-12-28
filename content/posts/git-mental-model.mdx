@@ -72,6 +72,8 @@ If the branch you merge into has not moved since the other branch diverged, Git 
 
 Conflicts deserve a calmer reputation. A conflict means both sides edited overlapping lines, and any tool would need a human decision. Git marks the competing versions in the file, you edit it into the correct combined state, add the file, and commit. Tools help, but the model is simple: you are authoring the snapshot that the merge commit will point to. Nothing is broken; the graph is waiting for you to supply one tree it cannot derive.
 
+A quick way to make this concrete is to experiment as you read: the [Code Diff Checker](https://meridianparagon.com/code-diff-checker) lets you try the core idea hands-on, and the [Markdown Editor](https://meridianparagon.com/markdown-editor) is a natural companion for checking your understanding. Both are part of the free [developer tools](https://meridianparagon.com/category/dev-tools) collection on MeridianParagon.
+
 ## Rebasing: replaying commits
 
 Rebase answers a different desire: a linear history. Rebasing your branch onto an updated main branch takes your commits, sets them aside, moves your branch label to the new base, and replays each commit's changes on top, creating new commits with new hashes. The changes are the same; the parents are different, so the identities differ. The result reads as if you had started your work from the latest main all along.

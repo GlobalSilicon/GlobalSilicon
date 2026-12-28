@@ -89,6 +89,8 @@ The second form is the single most valuable habit in transactional programming: 
 
 Modern databases also deserve credit for making strong isolation cheaper than its reputation. PostgreSQL's Serializable Snapshot Isolation detects dangerous patterns of concurrent access and aborts one transaction rather than locking everything, so the cost is occasional retries rather than pervasive blocking. The catch is that your code must actually implement those retries — a serializable transaction that fails with a serialization error is the database keeping its promise, and treating that error as fatal turns a correctness feature into an outage.
 
+A quick way to make this concrete is to experiment as you read: the [JSON Formatter](https://meridianparagon.com/json-formatter) lets you try the core idea hands-on, and the [SQL Formatter](https://meridianparagon.com/sql-formatter) is a natural companion for checking your understanding. Both are part of the free [video tools](https://meridianparagon.com/category/video-tools) collection on MeridianParagon.
+
 ## Durability: committed means committed — mostly
 
 Durability promises that once a transaction commits, its effects survive crashes, power loss, and restarts. The mechanism is again the write-ahead log: commit does not return success until the log record describing the transaction has been flushed to stable storage.

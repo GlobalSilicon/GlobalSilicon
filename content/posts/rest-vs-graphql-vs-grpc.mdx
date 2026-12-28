@@ -80,6 +80,8 @@ gRPC and Protocol Buffers were designed for evolution at Google scale. Fields ar
 Do not ask which style versions best in theory. Ask how you will know who is still using the old behavior. GraphQL answers with field-level logs, gRPC with schema registries and generated clients, REST with access logs per endpoint. If you cannot observe usage, every removal is a gamble regardless of style.
 </Callout>
 
+Theory sticks better with practice: keep the [API Tester](https://meridianparagon.com/api-tester) open while you read and test each claim, and reach for the [GraphQL Formatter](https://meridianparagon.com/graphql-formatter) when you want to push further. Both come from the free [developer tools](https://meridianparagon.com/category/dev-tools) library at [MeridianParagon](https://meridianparagon.com).
+
 ## Errors, status, and partial success
 
 REST maps outcomes onto HTTP status codes, a vocabulary every developer and monitoring tool already speaks: 404 for missing resources, 409 for conflicts, 422 for validation failures, 429 for rate limiting. Done well, with a consistent error body format, this is clear and debuggable with nothing more than a browser or curl.

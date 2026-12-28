@@ -54,6 +54,8 @@ top_items = np.argsort(-scores)[:50]
 
 Two extensions matter in practice. First, biases: some users rate generously, some items are universally liked, and adding a per-user and per-item bias term captures that cheaply so the vectors can focus on taste. Second, implicit-feedback weighting: with clicks instead of stars, algorithms like weighted alternating least squares treat every interaction as a positive with a confidence weight, and every non-interaction as a weak negative. That reframing — absence of evidence as weak evidence of absence — is what makes factorization work on behavioral data.
 
+A quick way to make this concrete is to experiment as you read: the [Random Number Generator](https://meridianparagon.com/random-number-generator) lets you try the core idea hands-on, and the [JSON to CSV](https://meridianparagon.com/json-to-csv) is a natural companion for checking your understanding. Both are part of the free [video tools](https://meridianparagon.com/category/video-tools) collection on MeridianParagon.
+
 ## Content-based filtering and the cold-start problem
 
 Collaborative filtering has a blind spot: it knows nothing about an item nobody has interacted with, or a user who just signed up. This is the cold-start problem, and it is why pure collaborative systems are rare in production. Content-based filtering attacks from the other side. It represents items by their attributes — genre, cast, text description, audio features, price band, brand — and users by the attributes of things they liked, then recommends items whose attributes match. A brand-new song with known tempo, key, and instrumentation can be recommended on day one; a brand-new user who picks three favorite genres during onboarding immediately gets something sensible.

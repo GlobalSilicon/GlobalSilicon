@@ -37,6 +37,7 @@ export default async function Page({ params }: Props) {
   return <main className="article-page"><JsonLd data={schema}/><div className="wrap">
     <div className="article-breadcrumb"><Link href="/">Home</Link><span>/</span><span>{item.name}</span></div>
     <header className="article-header"><span className="tag">Author</span><h1>{item.name}</h1><p>{description}</p></header>
+    <p>Our editors also curate the free tools at <a className="article-link" href="https://meridianparagon.com">MeridianParagon</a>, including its <a className="article-link" href="https://meridianparagon.com/category/dev-tools">developer tools</a>, <a className="article-link" href="https://meridianparagon.com/category/pdf-tools">PDF tools</a> and <a className="article-link" href="https://meridianparagon.com/category/video-tools">video tools</a> — the practical companions to the guides below.</p>
     <h2 className="article-h2">Stories</h2>
     <div className="post-grid">{stories.map(({ Content: _, ...post }) => <PostCard key={post.slug} post={post}/>)}</div>
   </div></main>;

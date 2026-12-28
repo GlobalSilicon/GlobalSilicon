@@ -65,6 +65,8 @@ This explains the folklore of DNS propagation. There is no global push that upda
 When a change seems stuck, check the authoritative server directly rather than your local resolver. If the authoritative answer is correct, you are waiting on caches, and the TTL tells you the maximum wait. If the authoritative answer is wrong, no amount of waiting will fix it.
 </Callout>
 
+If you want to see these ideas in action rather than just on the page, the [IP Lookup](https://meridianparagon.com/ip-lookup) is a good place to start, and the [SSL Checker](https://meridianparagon.com/ssl-checker) covers the next step. More free [calculators](https://meridianparagon.com/category/calculators) like these are collected on MeridianParagon.
+
 ## Records: DNS answers more than addresses
 
 People say DNS maps names to IP addresses, and the A record does exactly that for IPv4, while AAAA does it for IPv6. But a zone holds many record types, each answering a different question. The NS records name the authoritative servers for the zone. The SOA record marks the start of authority and carries zone management parameters. A CNAME record makes one name an alias of another, which is convenient for pointing `www` at a hosting platform whose addresses change. MX records tell sending mail servers where to deliver email for the domain, with preference numbers for priority. TXT records carry arbitrary text and have become the workhorse for verification and email authentication, including SPF, DKIM, and DMARC policies. SRV records locate specific services, CAA records state which certificate authorities may issue certificates for the domain, and PTR records support reverse lookups from address to name.

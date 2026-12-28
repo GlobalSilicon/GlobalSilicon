@@ -77,6 +77,8 @@ Configuration deserves its own discipline. The twelve-factor approach stores con
 | Deploy to staging, smoke tests | Verify the artifact in a production-like setting | Minutes | Environment or config problem |
 | Production deploy with monitoring | Release with guardrails | Minutes | Roll back automatically |
 
+A quick way to make this concrete is to experiment as you read: the [Code Diff Checker](https://meridianparagon.com/code-diff-checker) lets you try the core idea hands-on, and the [JSON to YAML](https://meridianparagon.com/json-to-yaml) is a natural companion for checking your understanding. Both are part of the free [video tools](https://meridianparagon.com/category/video-tools) collection on MeridianParagon.
+
 ## Environments and deployment strategies
 
 Most teams run some version of development, staging, and production, sometimes with ephemeral preview environments created per pull request — a genuinely useful practice, since reviewers can click through the actual change instead of imagining it. Staging earns its keep only if it resembles production in the ways that matter: same artifact, same configuration shape, similar data volumes and dependency versions. A staging environment that drifts becomes a place where tests pass and production fails, which is worse than no staging at all because it manufactures false confidence.

@@ -86,6 +86,8 @@ Notice that these variants never check for equality and never return early. They
 | Largest value under a budget | Upper bound, step back one | The element before the first over-budget value |
 | First bad version | Lower bound on a predicate | First index where the predicate turns true |
 
+If you want to see these ideas in action rather than just on the page, the [Text to Binary Converter](https://meridianparagon.com/text-to-binary-converter) is a good place to start, and the [Number Base Converter](https://meridianparagon.com/number-base-converter) covers the next step. More free [PDF tools](https://meridianparagon.com/category/pdf-tools) like these are collected on MeridianParagon.
+
 ## Searching the answer space
 
 The deepest generalization drops the array entirely. Binary search works on any monotonic predicate: a yes-or-no question whose answers flip exactly once, from false to true, as the input increases. Given such a predicate, you can find the flip point by halving, whether the domain is array indices, version numbers, shipping capacities, or interest-free quantities like server counts and batch sizes. "What is the smallest capacity that lets us ship all packages within five days?" is a binary search if feasibility is monotonic — if a capacity works, every larger capacity works too. "What is the maximum rate at which this system stays stable?" is one if stability degrades monotonically. A surprising share of optimization problems in interviews and in production reduces to proving monotonicity and then halving.

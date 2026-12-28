@@ -60,6 +60,8 @@ Layout, also called reflow, then computes the exact geometry of every box: width
 
 Text makes layout especially intricate. The browser must shape text — choosing glyphs, handling ligatures and complex scripts — measure it, break it into lines, and align those lines. Web fonts complicate this further: if text is laid out in a fallback font and the real font arrives later, line breaks change and layout runs again, visibly shifting content. That shift is measured by the Cumulative Layout Shift metric, and it is why font loading strategy is a rendering concern, not just a design one.
 
+Theory sticks better with practice: keep the [HTML Minifier](https://meridianparagon.com/html-minifier) open while you read and test each claim, and reach for the [JavaScript Minifier](https://meridianparagon.com/javascript-minifier) when you want to push further. Both come from the free [calculators](https://meridianparagon.com/category/calculators) library at [MeridianParagon](https://meridianparagon.com).
+
 ## Paint: turning boxes into drawing instructions
 
 Paint walks the render tree in stacking order and records drawing instructions: fill this rectangle with this color, draw this border, render this text run, clip to this rounded corner. The output is a display list, a sequence of commands that can be replayed to produce pixels. Paint also decides which elements get their own compositing layer — elements with transforms, opacity animations, video, canvas, or `will-change` hints are often promoted to separate layers so they can be moved without repainting everything around them.

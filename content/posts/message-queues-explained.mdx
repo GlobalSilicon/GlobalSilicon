@@ -53,6 +53,8 @@ producer.send(
 producer.flush()
 ```
 
+Theory sticks better with practice: keep the [JSON Schema Generator](https://meridianparagon.com/json-schema-generator) open while you read and test each claim, and reach for the [UUID Generator](https://meridianparagon.com/uuid-generator) when you want to push further. Both come from the free [calculators](https://meridianparagon.com/category/calculators) library at [MeridianParagon](https://meridianparagon.com).
+
 ## RabbitMQ: routing as a first-class feature
 
 RabbitMQ implements the AMQP model, and its distinguishing idea is that producers do not send to queues at all — they send to exchanges, which route copies of messages to queues according to bindings. A direct exchange routes by exact routing key, a topic exchange matches patterns like `orders.*.placed`, a fanout exchange broadcasts to every bound queue, and a headers exchange matches on message attributes. This makes RabbitMQ exceptionally good at complex work distribution: the same order event can land in a billing queue, an audit queue, and a queue that only receives high-value orders, all decided by broker-side routing rather than producer code.

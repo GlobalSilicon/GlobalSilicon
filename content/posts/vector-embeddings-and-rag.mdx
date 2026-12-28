@@ -61,6 +61,8 @@ The query path mirrors indexing. The user's question is embedded with the same m
 | Retrieval | Top-k, hybrid search, reranking | Relevant chunk not in results |
 | Generation | Prompt, citations, abstention rules | Hallucination despite good context |
 
+Theory sticks better with practice: keep the [JSON Formatter](https://meridianparagon.com/json-formatter) open while you read and test each claim, and reach for the [Markdown Editor](https://meridianparagon.com/markdown-editor) when you want to push further. Both come from the free [image tools](https://meridianparagon.com/category/image-tools) library at [MeridianParagon](https://meridianparagon.com).
+
 ## Why pure vector search is not enough
 
 Newcomers often assume embeddings make keyword search obsolete. Production experience says otherwise. Vector search excels at paraphrase and concept matching but can fumble exact strings: error codes, part numbers, rare names, and identifiers like "ERR-4021" may embed near other codes rather than matching exactly. Keyword search with BM25, the classic ranking function, nails exact terms and fails at paraphrase. Hybrid search runs both and fuses the rankings, commonly with reciprocal rank fusion, and consistently beats either alone on real workloads.
