@@ -1,0 +1,135 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# GitOps and ArgoCD: Declarative Delivery for Kubernetes, Explained End to End
+
+Every operations team eventually faces the same uncomfortable question: what exactly is running in production right now, who put it there, and how would we get back to yesterday's version? In a world of manual `kubectl apply` commands, snowflake clusters, and deployment scripts that live on one engineer's laptop, the honest answer is often a shrug. GitOps is a discipline that replaces the shrug with a mechanism. You declare the desired state of your system in Git, and an automated agent running inside the cluster continuously compares reality against that declaration and reconciles any difference. The repository becomes the source of truth, every change is a reviewed commit, and rollback is a revert.
+
+ArgoCD is the most widely adopted implementation of this idea for Kubernetes. This guide explains GitOps from first principles, then walks through ArgoCD's architecture and core concepts — Applications, Projects, sync policies, sync waves and hooks, the app-of-apps pattern, and ApplicationSets — before covering the operational territory that separates a demo from a production platform: secrets management, environment promotion, multi-cluster delivery, progressive rollouts, security and RBAC, observability, and the failure modes that bite teams who adopt the tool without the discipline. Whether you are evaluating GitOps for a single cluster or standardizing delivery across an organization, this is the complete mental model.
+
+<KeyTakeaways items={["GitOps rests on four principles: declarative desired state, versioned in Git, pulled by an in-cluster agent, and continuously reconciled against reality.", "ArgoCD's Application is the unit of delivery: it binds a Git source to a cluster destination and a sync policy that decides how aggressively drift is corrected.", "Auto-sync with prune and self-heal makes Git truly authoritative — and makes protecting the repository and its branches a production safety issue.", "Secrets never belong in plain text in Git; use sealed or external secret operators so the repository can stay the source of truth without becoming a liability.", "CI builds and publishes immutable artifacts; GitOps promotes them by committing new references — keep that boundary clean and rollbacks stay trivial."]} />
+
+## The problem GitOps solves
+
+Traditional delivery to Kubernetes tends to drift toward push-based pipelines: a CI system holds cluster credentials, runs `kubectl` or Helm commands against production, and hopes the result matches what was intended. This works until it doesn't. Credentials with production power sit in the CI system, expanding the blast radius of a compromise. A failed pipeline leaves the cluster in a half-applied state nobody fully describes. An engineer fixes an incident by editing a live resource, the fix never reaches the manifests, and the next deployment silently reverts it. Auditing means excavating pipeline logs. Rebuilding a cluster means discovering which of the accumulated manual changes actually mattered.
+
+GitOps inverts the flow. Instead of pushing changes into the cluster from outside, an agent inside the cluster pulls the desired state from Git and applies it. The cluster's credentials never leave the cluster. The desired state is a versioned, reviewed, diffable artifact. Drift — any difference between Git and the live cluster, whether from a manual edit, a failed apply, or a deleted resource — is detected continuously and, depending on policy, corrected automatically or surfaced for a human decision. Disaster recovery becomes conceptually simple: point a fresh cluster at the repository and let reconciliation rebuild the world.
+
+## The four principles
+
+The OpenGitOps project codifies GitOps in four principles, and they are worth stating precisely because many tools claim the label while honoring only some of them. First, the desired state is **declarative**: you describe what should exist — three replicas of this image with these resources and this configuration — not the sequence of commands to get there. Kubernetes manifests, Helm charts, and Kustomize overlays all qualify. Second, the desired state is **versioned and immutable**: stored in Git, where every change is a commit with an author, a message, and a history that cannot be quietly rewritten. Third, changes are **pulled automatically**: software agents observe the repository and apply approved changes without a human running commands. Fourth, the system is **continuously reconciled**: agents do not apply once and forget; they keep comparing actual state to desired state and act on divergence, which is what turns Git from documentation into control plane.
+
+Two consequences follow. The repository must be treated with production seriousness — branch protection, required reviews, and signed commits where appropriate — because merging to the tracked branch is, by design, a production change. And anything not in Git is, by design, temporary: manual edits will be reverted by self-healing, which is either the feature you wanted or a surprise, depending on whether the team internalized the model.
+
+## How ArgoCD works
+
+ArgoCD runs inside (or alongside) the clusters it manages and consists of a few cooperating components. The **API server** serves the web UI, CLI, and gRPC/REST APIs, and handles authentication and RBAC. The **repository server** clones Git repositories and renders manifests — running Helm templating, Kustomize builds, or plain YAML — into the concrete Kubernetes objects to apply. The **application controller** is the reconciliation engine: it watches Application resources, compares the rendered desired state against live cluster state, reports health and sync status, and performs syncs. A Redis cache and optional components for notifications and image updates complete the picture.
+
+The central abstraction is the **Application**, a Kubernetes custom resource that declares: take manifests from this repository, path, and revision; apply them to this cluster and namespace; and follow this sync policy. A minimal example looks like this:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: checkout-api
+  namespace: argocd
+spec:
+  project: production
+  source:
+    repoURL: https://github.com/example/platform-gitops.git
+    targetRevision: main
+    path: apps/checkout-api/overlays/prod
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: checkout
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+```
+
+ArgoCD continuously renders the source, diffs it against the live objects, and classifies the application as Synced or OutOfSync, and separately assesses health — whether Deployments have rolled out, Jobs completed, and custom resources report readiness. That separation matters: an application can be perfectly synced and still unhealthy because the new image crash-loops, and the UI and API expose both signals for alerting and automation.
+
+**Projects** (AppProjects) provide the guardrails around Applications: which source repositories are allowed, which clusters and namespaces may be targeted, which resource kinds may be deployed, and which teams may perform which actions. In a multi-team platform, Projects are how you give a team self-service delivery into its own namespaces while preventing it from deploying cluster-scoped resources or pointing an application at an unapproved repository.
+
+## Sync policies: how authoritative is Git?
+
+The sync policy is where philosophy becomes configuration. With **manual sync**, ArgoCD reports drift but applies changes only when a human clicks or runs a command — a reasonable starting point for teams building trust, and a common permanent choice for the most sensitive production systems. With **automated sync**, new commits are applied as they land. Two flags refine automation. **Prune** deletes live resources that disappear from Git, so removing a manifest actually removes the workload; without it, deleted resources linger as orphans. **Self-heal** reapplies the desired state when live resources are modified out of band, undoing manual edits within moments.
+
+Each choice trades safety against autonomy. Prune is dangerous if a rendering error empties the manifest set — safeguards such as preventing syncs that would delete everything, and requiring confirmation for destructive operations in the UI, exist for this reason. Self-heal can fight legitimate emergency intervention unless the team learns to make the fix in Git, fast, which is precisely the habit GitOps tries to build; a documented break-glass procedure — pause auto-sync, fix, then commit the fix and resume — reconciles the two needs. Many mature teams run full automation in development and staging, and automated sync with manual approval or narrower windows in production.
+
+Sync options fine-tune application mechanics: server-side apply for better conflict handling with large resources and shared ownership, namespace creation, pruning propagation policies, and ignoring specific differences — for example, fields mutated by other controllers, such as replica counts owned by a horizontal pod autoscaler, which ArgoCD should not treat as drift. The `ignoreDifferences` configuration, used sparingly and documented, prevents reconciliation loops where two controllers endlessly overwrite each other.
+
+## Ordering: sync waves, hooks, and health
+
+Real systems have dependencies: a namespace and its network policies before workloads, a database migration before the new application version, custom resource definitions before the resources that use them. ArgoCD expresses ordering with **sync waves** — an annotation assigning resources to numbered waves that apply in sequence, waiting for each wave's resources to become healthy before proceeding — and **resource hooks** for Jobs that run at specific phases: PreSync for migrations and backups, Sync for the main apply, PostSync for smoke tests and cache warming, and SyncFail for cleanup or alerting. Hook deletion policies control whether hook Jobs are removed after success, keeping the cluster tidy while preserving failed Jobs for debugging.
+
+Health assessment ties ordering together. Built-in checks understand Deployments, StatefulSets, Services, Ingresses, and Jobs; custom health checks, written as small Lua scripts, teach ArgoCD what healthy means for your operators' custom resources. Without accurate health, waves proceed too early or stall forever, so investing in health checks for the custom resources you actually use pays for itself quickly.
+
+| Concept | What it controls | Typical production choice |
+| --- | --- | --- |
+| Automated sync | Whether new commits apply without a human | On for staging; on or gated for production |
+| Prune | Deleting resources removed from Git | On, with safeguards against mass deletion |
+| Self-heal | Reverting out-of-band live edits | On, with a documented break-glass procedure |
+| Sync waves | Apply ordering across resources | CRDs and namespaces first, workloads later |
+| Hooks | Jobs at PreSync, Sync, PostSync phases | Migrations in PreSync, smoke tests in PostSync |
+| Projects | Allowed sources, destinations, resource kinds | One project per team or trust boundary |
+
+## Structuring repositories and scaling out
+
+Repository layout is architecture. A common pattern separates the **application code** repositories, where CI builds images, from a **GitOps repository** (or a few, split by team or environment) holding deployment manifests. Within the GitOps repository, a base-plus-overlays structure with Kustomize, or values files per environment with Helm, keeps environment differences explicit and small: staging and production should differ in replica counts, resource sizes, and image tags — not in structure. Promotion then becomes a small, reviewable commit that bumps an image tag or digest in the production overlay, ideally opened automatically by CI and approved by a human or by policy checks.
+
+Two patterns scale ArgoCD itself. The **app-of-apps** pattern uses one root Application whose manifests are other Application resources, so a single sync bootstraps an entire cluster's worth of applications from Git — including, in a pleasing recursion, ArgoCD's own configuration. **ApplicationSets** go further, generating Applications from templates and generators: one application per cluster from a cluster list, per directory in a repository, per pull request for preview environments. ApplicationSets are how platform teams onboard the fiftieth service or the tenth cluster without hand-writing YAML, while pull-request generators give every change an ephemeral environment that ArgoCD creates and destroys automatically.
+
+Multi-cluster delivery follows naturally. A central ArgoCD can manage many clusters, applying the same application definitions with per-cluster values, which suits fleets of similar clusters; alternatively each cluster runs its own ArgoCD pulling from the same repository, which isolates failures and keeps working if the management plane is unreachable. The right choice depends on blast radius, network topology, and who operates what — but either way, clusters become reproducible instances of a declared configuration rather than individually crafted snowflakes.
+
+Before committing manifests, it pays to sanity-check them with small utilities: run a converted manifest through a [JSON Validator](https://meridianparagon.com/json-validator) to catch syntax errors early, and use a [Code Diff Checker](https://meridianparagon.com/code-diff-checker) to review exactly what a promotion commit changes between environments. They sit alongside the rest of the [developer tools](https://meridianparagon.com/category/dev-tools) at MeridianParagon, handy when you are debugging YAML away from your usual workstation — though never paste real secrets into any web tool.
+
+## Secrets: the hard part everyone asks about
+
+GitOps wants everything in Git; secrets must never be in Git in plain text. The resolution is to store references or encrypted forms in Git and let the cluster materialize the actual secret. **Sealed Secrets** encrypts a secret with the cluster's public key so only the in-cluster controller can decrypt it; the sealed blob is safe to commit. **External Secrets Operator** syncs from a dedicated secret manager — a cloud KMS-backed store or Vault — into Kubernetes Secrets, with Git holding only the reference and rotation handled by the source system. SOPS-based approaches encrypt values in files with age or cloud keys and decrypt during rendering. Whichever you choose, the principles are constant: plaintext secrets never touch the repository, access is audited at the secret manager, rotation does not require manifest archaeology, and a leaked repository clone is an incident, not a catastrophe. Remember also that Kubernetes Secrets are merely base64-encoded by default; encryption at rest in etcd and tight RBAC on Secret reads are part of the same story.
+
+## CI, CD, and the boundary between them
+
+GitOps is a continuous delivery mechanism, not a build system. Continuous integration still compiles code, runs tests, builds container images, scans them, signs them, and publishes them to a registry with immutable tags or digests. The handoff to GitOps is a commit that updates the desired image reference — made by a CI job opening a pull request, by a human, or by ArgoCD Image Updater watching the registry for new tags matching a policy. Image Updater is convenient, especially for staging, but weigh it against the auditability of explicit promotion commits for production; many teams let automation propose and humans dispose.
+
+Progressive delivery layers on top. Argo Rollouts, a companion project, replaces Deployments with Rollout resources supporting canary and blue-green strategies: shift a small percentage of traffic to the new version, analyze metrics and error rates automatically, and promote or abort based on evidence. Combined with GitOps, the rollout strategy itself is declared in Git, while the traffic shifting happens in the cluster under metric supervision — declarative intent with automated, reversible execution.
+
+Rollback deserves its reputation as GitOps' party trick: revert the offending commit and reconciliation restores the previous state, with the full history of what changed and why preserved in Git. The caveats are stateful systems — database migrations need backward-compatible design, the expand-and-contract pattern, because reverting manifests does not un-migrate data — and resources pruned during a bad sync, which is another argument for prune safeguards and for testing syncs in staging with production-like data shapes.
+
+<Callout title="Merge means deploy">
+Once automated sync is on, the tracked branch is a production control. Protect it accordingly: required reviews, status checks that render and validate manifests, CODEOWNERS for sensitive paths, and no direct pushes. Teams that treat the GitOps repository as casually as a documentation repo eventually learn why this matters.
+</Callout>
+
+## Security, observability, and day-two operations
+
+ArgoCD itself becomes critical infrastructure and must be run like it. Authenticate users through your identity provider with SSO, map groups to ArgoCD roles with least-privilege RBAC, and scope Projects so teams can sync only their own applications. Repository credentials should be read-only deploy keys or scoped tokens. Network policies should limit which clusters the controller can reach. Audit logs of syncs, rollbacks, and permission changes feed your security monitoring. And because ArgoCD can deploy anything its Projects allow, its own upgrade and backup story — including exporting Application and Project definitions, which Git already holds if you manage ArgoCD with ArgoCD — belongs in the platform runbook.
+
+Observability closes the loop. ArgoCD emits metrics on sync status, health, and reconciliation duration; notifications integrate with chat and incident tools on sync failures or degraded health; and the application history records every revision applied, by whom or by what, with the Git commit that caused it. Alert on applications stuck OutOfSync or Degraded, on sync errors, and on reconciliation lag — these are leading indicators that delivery itself is unhealthy, distinct from the workloads' own signals.
+
+Day-two realities include drift you intend: autoscalers changing replica counts, operators mutating resources, admission controllers injecting sidecars. Configure ignored differences for fields owned by other controllers, prefer server-side apply so field ownership is tracked properly, and review the diff view ArgoCD shows before syncing — it is the single best tool for understanding what reconciliation will actually do. Performance at scale is mostly about repository rendering and cluster count; sharding the application controller and tuning reconciliation intervals keep large installations responsive.
+
+## Common failure modes
+
+Teams new to GitOps tend to hit the same walls. Treating Git as a backup rather than the control plane — editing live resources and back-porting occasionally — produces constant drift fights until self-heal teaches the lesson. Putting secrets in plain text "temporarily" creates a rotation emergency later. One giant repository with no ownership boundaries turns every change into a merge conflict and every reviewer into a bottleneck; splitting by team or blast radius, with ApplicationSets for consistency, scales better. Enabling prune and self-heal everywhere on day one, before manifest validation exists in CI, converts a rendering typo into an outage; grow automation as trust and guardrails grow. Finally, neglecting health checks and sync ordering makes complex applications flaky in ways that look like ArgoCD's fault but are really unspecified dependencies.
+
+<Callout title="Start smaller than you think" tone="orange">
+Adopt GitOps for one cluster and a handful of stateless services first, with manual sync and a visible diff. Add automation, then prune and self-heal, then app-of-apps, as each layer earns trust. The discipline — every change a reviewed commit — matters more than any single feature, and it is easier to build on a small surface.
+</Callout>
+
+## A practical adoption path
+
+Begin by getting one application's manifests into Git, rendered by Helm or Kustomize, with image tags pinned immutably. Install ArgoCD, create a Project with tight boundaries, and an Application with manual sync; deploy to staging and study the diff and health views until they are boring. Turn on automated sync for staging, add manifest validation to CI, and practice the rollback drill: break something, revert the commit, watch reconciliation heal it. Introduce a secrets operator before the first real credential is needed. Then extend to production with the sync policy your risk tolerance supports, formalize promotion as reviewed commits, and only then scale out with ApplicationSets, preview environments, and progressive delivery.
+
+GitOps endures because it aligns the mechanics of delivery with how engineers already collaborate: propose a change, review it, merge it, and let automation make it real — with history, attribution, and an undo button built in. ArgoCD's contribution is a reconciliation engine, a clear application model, and guardrails strong enough for platforms. Put the desired state in Git, protect that repository like production, and let the cluster keep its promises. The question "what is running and why" finally has an answer you can click.
+
+<ToolBox tools={[{name:'YAML to JSON', href:'https://meridianparagon.com/yaml-to-json', note:'Convert Kubernetes manifests to JSON while debugging structure'}, {name:'JSON to YAML', href:'https://meridianparagon.com/json-to-yaml', note:'Turn JSON configuration back into readable YAML for Git'}, {name:'JSON Diff', href:'https://meridianparagon.com/json-diff', note:'Compare rendered manifests between environments to spot drift'}, {name:'.gitignore Generator', href:'https://meridianparagon.com/gitignore-generator', note:'Keep local files and credentials out of your GitOps repository'}, {name:'Webhook Tester', href:'https://meridianparagon.com/webhook-tester', note:'Inspect webhook payloads from CI and Git providers during setup'}]} />

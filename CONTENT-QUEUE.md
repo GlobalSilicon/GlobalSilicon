@@ -112,9 +112,21 @@ Rules: English, CS/tech only, 1500+ words research-level, local generated cover 
 90. how-to-use-meridianparagon (Web Development)
 Brand rule (Sakib 2026-12-28): brand posts carry MeridianParagon/meridianparagon.com keywords throughout and 10 verified tool links each (5 in-body + 5 ToolBox), follow only.
 
+## Done (batch 10, 2026-12-28) — 10 posts
+91. nodejs-event-loop-deep-dive (Web Development)
+92. b-trees-lsm-trees (Computer Science)
+93. container-security-guide (Cybersecurity)
+94. large-reasoning-models (Artificial Intelligence)
+95. hexagonal-architecture (Software Engineering)
+96. css-animations-view-transitions (Web Development)
+97. distributed-transactions-saga-pattern (Software Engineering)
+98. greedy-algorithms-explained (Computer Science)
+99. ai-healthcare-imaging (Artificial Intelligence)
+100. gitops-argocd-guide (Software Engineering)
+
 ## Next batches (rotate 5 categories, demand-led)
-Batch 10: Node.js Event Loop Deep Dive; B-Trees & LSM Trees; Container Security; Large Reasoning Models; Hexagonal Architecture; CSS Animations & View Transitions; Distributed Transactions & Saga; Greedy Algorithms; AI in Healthcare Imaging; GitOps & ArgoCD.
-Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 90/1000.
+Batch 11: Rust Ownership Deep Dive; Segment Trees & Fenwick Trees; WebAuthn & Passkeys; Small Language Models on Device; CQRS & Event Sourcing; Tailwind CSS Architecture; Kafka Streams & Flink; Backtracking & Branch and Bound; Speech-to-Speech AI; Terraform Modules & State.
+Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 100/1000.
 
 ## Tool-link rotation log
 Batch 1 tools used per post are recorded in each MDX ToolBox. Rotate; do not repeat same five.

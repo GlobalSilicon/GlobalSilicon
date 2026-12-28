@@ -1,0 +1,134 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Hexagonal Architecture: Ports, Adapters, and a Core That Outlives Its Framework
+
+Every long-lived application eventually faces the same uncomfortable moment. The framework that felt modern at launch is now two major versions behind. The database chosen for a prototype is straining under real load. A payment provider changes its API, a message broker is replaced, or a product team asks for a command-line tool and a mobile backend that reuse the same business rules the web application already implements. In a codebase where business logic is tangled directly into controllers, ORM models, and vendor SDK calls, each of these changes becomes surgery on a patient whose organs share blood vessels. The rules are not wrong; they are simply unreachable without dragging the infrastructure along with them.
+
+Hexagonal architecture, introduced by Alistair Cockburn in 2005 and also known as ports and adapters, is a structural answer to that entanglement. Its central idea is easy to state: put the application core — the domain logic and the use cases that orchestrate it — at the center, let it define the interfaces it needs and the interfaces it offers, and push every technology-specific detail to adapters at the edge that translate between the outside world and those interfaces. The core never imports a web framework, never knows which database stores its data, and never calls a vendor SDK directly. Dependencies point inward, toward the core, never outward toward infrastructure.
+
+That single inversion changes what kinds of change are cheap. Swapping a database becomes writing a new adapter. Testing a pricing rule becomes calling a function with fake dependencies instead of booting a server and seeding tables. Adding a second interface — a CLI, a queue consumer, a GraphQL endpoint — becomes another adapter driving the same use cases, rather than a second implementation of the rules that will drift from the first. This article explains the architecture at the level a working engineer needs: what ports and adapters really are, how to draw the boundary in practice, how it relates to layered, clean, and onion architectures, where teams commonly get it wrong, and when the extra structure is not worth paying for.
+
+<KeyTakeaways items={["Hexagonal architecture places the domain and use cases at the center and pushes frameworks, databases, and vendor SDKs to adapters at the edge.", "Ports are interfaces owned by the core: driving ports describe what the application can do, driven ports describe what it needs from the outside.", "Adapters translate between a specific technology and a port; swapping technology means writing a new adapter, not touching business rules.", "All dependencies point inward, so the core can be unit-tested at full speed with in-memory fakes instead of servers and databases.", "The architecture pays off when business rules are valuable and long-lived; for simple CRUD it adds indirection without benefit.", "Ports should be shaped by the needs of the core, never by mirroring a vendor API or a database table."]} />
+
+## The problem: business logic held hostage by infrastructure
+
+Consider a typical order-placement feature in a conventional layered web application. A controller receives an HTTP request, parses JSON, and calls a service. The service queries an ORM model, checks stock, applies a discount policy, charges a card through a payment SDK, writes rows, and publishes a message. Each step is reasonable in isolation. The trouble is the direction of the dependencies: the service — where the actual business decisions live — depends directly on HTTP types, ORM entities, and vendor classes. The discount policy cannot be exercised without constructing framework objects. The stock rule cannot be reused by a batch job without importing the web layer. Replacing the payment provider means editing the service, because the provider's vocabulary — its error codes, its token format, its retry semantics — has leaked into the middle of the logic.
+
+This coupling has a compounding cost. Tests become slow and brittle, so teams write fewer of them, so refactoring becomes riskier, so the tangled code is touched as little as possible, so new features are bolted on rather than integrated. The system does not collapse; it hardens. Hexagonal architecture attacks the root cause rather than the symptoms: it makes the core's independence from infrastructure a structural property enforced by dependency direction, instead of a discipline each developer must remember on every commit.
+
+Cockburn's original motivation is worth recalling, because it explains the shape. He observed that applications were being written as if the user interface were the system, with business logic smeared across screens and database scripts, making the same logic impossible to drive from a test harness or a batch process. His proposal was to design the application so that it could equally be driven by users, programs, automated tests, or batch scripts, and developed and tested in isolation from its eventual runtime devices and databases. The hexagon in the diagram is not magic — six sides were chosen simply to have room to draw several ports — but the symmetry carries the message: no side is special, the UI is just one adapter among many, and the database is just another.
+
+## Ports: interfaces the core owns
+
+A port is an interface defined by the application core, expressed in the core's own vocabulary. Ports come in two kinds, distinguished by who initiates the conversation. A driving port, sometimes called a primary or inbound port, describes what the application can do: place an order, cancel a subscription, approve a loan application. It is typically an interface implemented by an application service, and it is called by driving adapters such as HTTP controllers, CLI commands, queue consumers, and test harnesses. A driven port, also called a secondary or outbound port, describes what the application needs from the outside world in order to do its work: store this order, charge this card, send this notification, tell me the current time. It is an interface the core depends on, implemented by driven adapters such as a SQL repository, a payment-provider client, or an email sender.
+
+The ownership is the crucial detail. In a conventional design, the service depends on whatever interface the database library or SDK happens to expose, so the outside world's shape dictates the inside's code. In hexagonal architecture the core defines the port in terms of its own needs — `OrderRepository` with methods like `save` and `findById`, `PaymentGateway` with a `charge` operation that speaks of money and orders rather than tokens and vendor error codes — and the adapter is responsible for translating. This is the dependency inversion principle applied at the scale of the whole application: high-level policy does not depend on low-level detail; both depend on an abstraction owned by the policy.
+
+Well-designed ports have a recognizable character. They are small and focused on one capability, in the spirit of interface segregation: a port for sending notifications is separate from a port for storing orders, even if one adapter happens to implement both. They speak the domain's language, using domain types — `Money`, `OrderId`, `EmailAddress` — rather than primitives, maps, or framework objects. They hide failure modes behind domain-meaningful outcomes: a payment port reports that a charge was declined or that the provider is unavailable, not that an HTTP 402 with a particular vendor code came back. And they are designed from the core's point of view, which usually means they are coarser-grained and more semantic than the underlying technology. A repository port offers to save an aggregate; it does not expose a query builder. A notification port accepts a message the domain composed; it does not accept SMTP headers.
+
+## Adapters: translation at the edge
+
+An adapter is the code that connects a specific technology to a port. Driving adapters translate incoming stimuli into calls on driving ports: an HTTP controller parses a request, validates its shape, converts it into a command object, invokes the use case, and translates the result or error back into a status code and a response body. A queue consumer does the same for messages; a CLI command does it for arguments; a test does it directly in code. Driven adapters implement driven ports using real technology: a repository adapter translates between domain objects and database rows, a payment adapter calls the provider's SDK and maps its responses into domain outcomes, a clock adapter returns the system time while a test adapter returns a fixed instant.
+
+Adapters are where all the messy, technology-specific knowledge lives, and that is precisely their job. SQL dialects, JSON schemas, SDK quirks, retry policies, connection pooling, serialization formats — all of it is quarantined at the edge, where it can be replaced without disturbing the core. A useful mental test for whether code belongs in an adapter is to ask: if we changed this technology tomorrow, would this code be thrown away? If yes, it is adapter code and should not be referenced by anything in the core. Conversely, if a rule would survive every technology change — an order cannot be placed when it is empty, a discount cannot exceed the order total — it belongs in the core, and no adapter should be allowed to bypass it.
+
+Because adapters are interchangeable, the same core can run with different adapter sets in different contexts. Production wires the HTTP adapter, the SQL repository, and the real payment client. A test suite wires an in-memory repository, a fake payment gateway that declines on demand, and a fixed clock, then drives the use cases directly through their ports. A migration tool or a back-office script wires the same core to a CLI adapter. This is not a testing trick bolted on afterward; it is the architecture working as designed, and it is why hexagonal systems tend to have fast, thorough test suites: the most valuable logic is also the easiest to reach.
+
+## Anatomy of a small example
+
+A compact example makes the structure concrete. Imagine an order service in TypeScript. The core defines a driving port for placing orders and driven ports for the capabilities it needs:
+
+```ts
+// Core: driving port (what the application can do)
+interface PlaceOrder {
+  execute(command: PlaceOrderCommand): Promise<OrderId>;
+}
+
+// Core: driven ports (what the application needs)
+interface OrderRepository {
+  save(order: Order): Promise<void>;
+  findById(id: OrderId): Promise<Order | null>;
+}
+
+interface PaymentGateway {
+  charge(orderId: OrderId, amount: Money): Promise<ChargeResult>;
+}
+
+interface Clock {
+  now(): Date;
+}
+```
+
+The application service implements the driving port and orchestrates the use case, depending only on the driven ports and on domain objects:
+
+```ts
+class PlaceOrderService implements PlaceOrder {
+  constructor(
+    private readonly orders: OrderRepository,
+    private readonly payments: PaymentGateway,
+    private readonly clock: Clock,
+  ) {}
+
+  async execute(command: PlaceOrderCommand): Promise<OrderId> {
+    const order = Order.create(command.customerId, command.lines, this.clock.now());
+    const result = await this.payments.charge(order.id, order.total());
+    if (!result.succeeded) {
+      throw new PaymentDeclined(order.id, result.reason);
+    }
+    order.markPaid();
+    await this.orders.save(order);
+    return order.id;
+  }
+}
+```
+
+Notice what is absent: no HTTP types, no SQL, no SDK imports, no framework decorators. The domain object `Order` enforces its own invariants — rejecting empty orders, computing totals from its lines — and the service sequences the steps of the use case. The adapters then do the translation work. A SQL adapter implements `OrderRepository` by mapping between `Order` objects and rows. A payment adapter wraps the provider SDK and converts its responses into `ChargeResult`. An HTTP adapter exposes the use case as an endpoint. Finally, a composition root — the application's entry point, and the one place allowed to know about everything — constructs the adapters and injects them into the service. Dependency injection frameworks can automate that wiring, but the architecture does not require one; explicit construction in a single composition root is often clearer and keeps the core free of container annotations.
+
+While sketching ports like these, small utilities earn their keep: probe a driving adapter's HTTP surface with an [API tester](https://meridianparagon.com/api-tester) before wiring a full client, and generate realistic identifiers for test fixtures with a [UUID generator](https://meridianparagon.com/uuid-generator) so fakes behave like production data. Both live in the free [developer tools collection](https://meridianparagon.com/category/dev-tools) at MeridianParagon, alongside the everyday utilities that adapter work constantly needs.
+
+<Callout title="The dependency rule is the whole architecture">
+If you remember one thing, remember the direction of the arrows. Code in the core must never import code from an adapter, a framework, or a vendor SDK. Adapters import the core's ports; the composition root imports everything. Enforce this with package boundaries, lint rules, or architecture tests, because a single convenient import — an ORM entity reused as a domain object, a framework exception thrown from a use case — quietly re-couples the system you just decoupled.
+</Callout>
+
+## How hexagonal relates to layered, onion, and clean architecture
+
+Hexagonal architecture is often mentioned alongside layered architecture, onion architecture, and clean architecture, and the relationships are worth untangling because teams frequently adopt the vocabulary of one and the structure of another. Traditional layered architecture organizes code into presentation, business, and data-access layers with dependencies flowing downward: presentation calls business, business calls data access. The flaw hexagonal design corrects is that the business layer still depends on the data layer's abstractions — or worse, its concrete types — so the core is coupled to infrastructure below it even though it is protected from the UI above it.
+
+Onion architecture, described by Jeffrey Palermo, wraps the domain model and domain services in concentric rings, with application services around them and infrastructure on the outside, dependencies pointing inward. Clean architecture, Robert Martin's synthesis, similarly places entities and use cases at the center, interface adapters around them, and frameworks and drivers outermost, governed by the same dependency rule. In practice, hexagonal, onion, and clean architecture are close cousins expressing one principle — the core owns its interfaces and depends on nothing outward — with different diagrammatic emphases. Hexagonal stresses the symmetry between driving and driven sides and the interchangeability of adapters. Clean architecture adds explicit guidance about use-case interactors, request and response models, and presenters. A team that understands the dependency rule can move between these vocabularies easily; a team that only memorizes folder names will produce the same tangled system with more directories.
+
+It also pairs naturally with domain-driven design. Bounded contexts define where one core ends and another begins; hexagonal structure defines how each context's core relates to its infrastructure. Aggregates live inside the hexagon, repositories become driven ports, domain events are published through driven ports and consumed through driving adapters, and anti-corruption layers are, in effect, adapters that translate a foreign model into the core's language. Neither approach requires the other, but together they answer the two hardest structural questions in a large system: where the boundaries are, and which way the dependencies point across them.
+
+## Testing: the dividend that pays for the structure
+
+The most immediate, measurable benefit of hexagonal architecture is testing. Because use cases depend only on ports, they can be tested with in-memory fakes: a repository backed by a map, a payment gateway scripted to succeed or decline, a clock fixed at a chosen instant. These tests run in milliseconds, need no database or network, and can cover the awkward branches — declined payments, expired reservations, boundary times — that are painful to arrange through a real stack. Domain objects, being pure, are tested directly. The result is a test suite whose bulk sits exactly where the business risk sits, instead of a pyramid inverted by necessity into slow end-to-end tests that check everything through the UI because there is no other way in.
+
+Adapters still need tests, but of a different kind. A repository adapter should be verified against a real database to prove its mapping and queries work; a payment adapter against the provider's sandbox or recorded responses; an HTTP adapter for status codes and serialization. These are integration tests: fewer, slower, and focused on translation correctness rather than business rules. A particularly effective technique is the port contract test — a shared suite that runs against both the production adapter and the in-memory fake, guaranteeing the fake behaves like the real thing in the ways the core relies on. Without contract tests, fakes drift, unit tests pass against fiction, and the architecture's promise quietly expires.
+
+There is a subtler testing benefit as well: the architecture makes certain bugs impossible to write. A use case cannot accidentally issue a raw SQL query that bypasses an invariant, because it has no access to SQL. A controller cannot mutate an aggregate directly, because it can only invoke driving ports. Whole categories of shortcut — the kind taken under deadline pressure and regretted for years — are removed from the menu, not by policy but by structure.
+
+## Common mistakes and how to avoid them
+
+The most common failure is the anemic port: a driven port that merely mirrors the underlying technology. A repository port that exposes generic query methods, a gateway port whose methods match the vendor SDK one-for-one, or a port that passes ORM entities or JSON blobs through unchanged gives the appearance of hexagonal structure with none of the decoupling. When the technology changes, the port must change, and the core changes with it. The fix is to design ports from the core's needs inward-looking: ask what capability the use case requires, in domain terms, and let the adapter figure out how the technology provides it.
+
+A second failure is leakage through types. Domain objects annotated with ORM decorators, use cases throwing HTTP exceptions, command objects that are literally the framework's request DTOs — each leak couples the core to a specific adapter. The remedy is unglamorous: separate types at the boundary and explicit mapping in adapters. The mapping code feels like boilerplate, and it is, but it is boilerplate with a purpose: it is the membrane that keeps two vocabularies from contaminating each other.
+
+A third failure is over-abstraction: a port and adapter for every trivial dependency, interfaces with exactly one implementation and no prospect of another, layers of indirection between a controller and a database call that contains no business logic at all. Hexagonal architecture is a tool for protecting valuable, changeable business rules. Applied uniformly to code that has no rules worth protecting, it produces ceremony that slows development and discredits the approach. Mature teams apply it selectively — rigorously around the core domain, lightly or not at all around simple administrative CRUD — and treat that selectivity as good engineering rather than impurity.
+
+Finally, there is the failure of structure without enforcement. If any developer can import anything from anywhere, the architecture exists only in a diagram. Package or module boundaries, build rules that forbid core-to-adapter dependencies, and simple architecture tests that assert the dependency rule in CI turn the design from a convention into a guarantee. The enforcement need not be elaborate; it needs to be automatic, because the import that breaks the architecture is always added innocently, under time pressure, for a good local reason.
+
+## When hexagonal architecture is the wrong choice
+
+Like any architecture, this one has a cost: more interfaces, more mapping code, more files, and a learning curve for developers accustomed to framework-driven design. That cost is repaid when business rules are complex, valuable, and long-lived; when the system must be driven through multiple interfaces; when infrastructure is likely to change; or when fast, thorough testing of the core matters. It is not repaid for a simple CRUD application whose logic is validation and persistence, for a short-lived prototype whose purpose is to learn whether a product should exist, or for a thin integration service whose whole job is translating between two external systems — there, the adapters are the application, and a core would be an empty room.
+
+The honest way to decide is to ask where the complexity lives. If the difficulty of the system is in its rules — pricing, eligibility, scheduling, risk, workflow — hexagonal structure protects exactly the asset that matters. If the difficulty is purely technical — throughput, protocol handling, media processing — other architectural concerns dominate, and ports and adapters may play only a supporting role. Many successful systems are hybrids: a hexagonal core for the domain that differentiates the business, straightforward layered code for the supporting features around it, and bought or adopted solutions for the generic parts. Architecture, applied with judgment, is a budgeting decision about where to spend structure.
+
+## Migrating an existing system
+
+Few teams get to start from a blank page, so it is worth noting that hexagonal architecture can be adopted incrementally. The usual path begins at the most painful seam: extract one use case from a controller into an application service that depends on a port instead of a concrete repository, implement the port with an adapter wrapping the existing data access, and test the use case with a fake. Then repeat, use case by use case, always choosing the area where change is frequent and bugs are costly. Strangler-style migration works because each extracted core is immediately testable and each new adapter is a place where legacy quirks can be translated rather than propagated. What does not work is a big-bang rewrite justified by architecture alone; the goal is a core that earns its keep from the first extracted rule.
+
+## Conclusion
+
+Hexagonal architecture endures because it solves a permanent problem with a simple, enforceable rule: the business core defines the interfaces, infrastructure adapts to them, and dependencies point inward. Ports describe what the application does and what it needs, in the domain's own language. Adapters absorb the volatility of frameworks, databases, and vendors at the edge. The payoff is a core that can be tested in milliseconds, driven from any interface, and carried across technology changes that would otherwise force a rewrite of the rules themselves. Applied where domain complexity justifies it, enforced by tooling rather than hope, and kept honest by ports designed around the core's needs, it is one of the most reliable ways to build software whose most valuable logic remains reachable, testable, and changeable for as long as the business needs it.
+
+<ToolBox tools={[{name:'API Tester', href:'https://meridianparagon.com/api-tester', note:'Probe driving adapters and check HTTP contracts before wiring clients'}, {name:'UUID Generator', href:'https://meridianparagon.com/uuid-generator', note:'Create realistic identifiers for domain objects and test fixtures'}, {name:'JSON Formatter', href:'https://meridianparagon.com/json-formatter', note:'Inspect adapter payloads and message shapes while debugging translation'}, {name:'Cron Expression Generator', href:'https://meridianparagon.com/cron-expression-generator', note:'Schedule batch and timer adapters that drive use cases on a cadence'}, {name:'Code Diff Checker', href:'https://meridianparagon.com/code-diff-checker', note:'Compare adapter implementations when swapping one technology for another'}]} />

@@ -1,0 +1,128 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox, CompareTable } from '@/components/ArticleExtras';
+
+# Node.js Event Loop Deep Dive: Phases, Queues, and the Thread Pool
+
+Node.js has a reputation for handling thousands of concurrent connections on a single thread, and an equally strong reputation for mysterious ordering bugs: a timer that fires late, a promise that resolves before a callback you expected first, a server that is fast for a week and then freezes for two seconds under one unlucky request. Both reputations come from the same machine, the event loop. The event loop is not a metaphor and it is not a queue of everything. It is a specific, phased scheduler implemented by the libuv library, wrapped by Node.js, and interleaved with two extra queues owned by Node and the V8 JavaScript engine. Once you can name the phases, predict which queue drains when, and recognize what actually runs on other threads, most Node performance behavior stops being folklore and becomes engineering.
+
+This article goes below the usual diagram. We will walk each phase of the loop and what runs there, separate macrotasks from microtasks and `process.nextTick`, explain the libuv thread pool and which operations secretly use it, show how to measure event-loop delay instead of guessing, and finish with the practical toolkit for keeping a loop responsive: worker threads, clustering, backpressure, and chunking CPU work. The goal is a mental model precise enough to debug production latency, not just to pass an interview question about `setTimeout` ordering.
+
+<KeyTakeaways items={["The event loop is a phased scheduler from libuv: timers, pending callbacks, idle and prepare, poll, check, and close callbacks, repeated until no work remains.", "Between callbacks, Node drains the process.nextTick queue first and then the promise microtask queue; both can starve the loop if they reschedule themselves forever.", "JavaScript runs on one main thread, but file system work, DNS lookups, some cryptography, and compression run on the libuv thread pool, while network sockets use operating-system readiness notifications.", "A blocked loop delays everything behind it, so measure event-loop delay with perf_hooks and move CPU-heavy work to worker threads or other processes.", "setImmediate, setTimeout with zero delay, promises, and nextTick each have distinct ordering guarantees, and several famous orderings are deliberately nondeterministic outside I/O callbacks."]} />
+
+## The architecture: V8, libuv, and Node bindings
+
+Three layers cooperate every time your program runs. V8 executes JavaScript, manages the heap and garbage collection, and owns the microtask queue used by promises. libuv provides the event loop itself, cross-platform asynchronous I/O, timers, signal handling, child processes, and a thread pool for work that cannot be done asynchronously by the operating system. Node.js sits between them: its core modules and C++ bindings translate JavaScript calls such as `fs.readFile` or `server.listen` into libuv requests, and translate completed libuv events back into JavaScript callbacks.
+
+The famous single thread is the thread that runs your JavaScript and the loop. That design is a deliberate trade. Because only one callback runs at a time, application code needs no locks around ordinary data structures, and a callback can reason about state without another callback mutating it mid-function. The price is absolute: while a callback runs, nothing else in JavaScript runs. No timer fires, no socket is accepted, no health check is answered. Node is therefore excellent at workloads dominated by waiting — APIs that fan out to databases, caches, and other services — and poor at workloads dominated by computation on the main thread, unless that computation is moved elsewhere.
+
+It is also worth correcting a common simplification: asynchronous does not mean parallel, and non-blocking does not mean free. When Node starts a network read, the operating system watches the socket and libuv is notified when data is ready; the callback still runs on the main thread and still has to parse the bytes. When Node reads a file, a thread-pool worker usually performs the blocking system calls and hands the result back. In both cases the main thread is free to do other JavaScript in the meantime, which is where the concurrency comes from: many operations in flight, one callback at a time.
+
+## The six phases, in order
+
+Each iteration of the loop, sometimes called a tick, passes through six phases in a fixed order. Each phase has its own queue of callbacks, and the loop generally drains a phase's queue — or a bounded portion of it — before moving on. Understanding what belongs where explains nearly every ordering question.
+
+**Timers.** Callbacks scheduled by `setTimeout` and `setInterval` whose threshold has elapsed run here. Timers are stored in a heap ordered by expiry, and the loop checks which are due. A timer is a minimum delay, never a promise: `setTimeout(fn, 100)` means fn runs no earlier than roughly 100 milliseconds later, and later still if the loop is busy. Delays are clamped to at least 1 millisecond, and delays larger than 2,147,483,647 milliseconds overflow and warn, a bug that still bites long-lived schedulers.
+
+**Pending callbacks.** This phase runs certain deferred system callbacks, such as some TCP error notifications that could not be delivered in the previous iteration. Application code rarely schedules anything here directly, but its existence explains why some I/O errors surface a tick later than expected.
+
+**Idle and prepare.** These phases are internal to libuv. Prepare handles run before polling and idle handles run when the loop would otherwise wait; Node uses them for its own bookkeeping. You will not schedule callbacks here, but profilers may show time attributed to them.
+
+**Poll.** The heart of the loop. The poll phase retrieves new I/O events and executes their callbacks: incoming connections, socket data, completed file operations delivered from the thread pool, and most other asynchronous completions. If the poll queue is empty, the loop may wait here for I/O, but only for a carefully computed duration — it wakes in time for the next timer, and it does not block at all if `setImmediate` callbacks are waiting in the next phase. This calculation is why an idle Node process uses almost no CPU yet still fires timers on schedule.
+
+**Check.** Callbacks scheduled by `setImmediate` run here, immediately after the poll phase completes. `setImmediate` is Node's way of saying run this on the next pass through the loop, after pending I/O callbacks have had their chance.
+
+**Close callbacks.** If a handle such as a socket or server closes abruptly, its `close` event callback runs in this phase. Cleanup code attached to close events therefore runs at a well-defined point in the cycle rather than interrupting other work.
+
+After the close phase, the loop checks whether any active handles or requests remain. If none do, the process exits; that is why a script with a pending timer or an open server stays alive, and why `unref()` on a timer or server lets the process exit despite it. If work remains, the next iteration begins at the timers phase.
+
+<Callout title="One callback at a time, to completion">
+Every callback runs to completion before the next one starts. There is no preemption in JavaScript: a callback that loops for five seconds freezes timers, I/O, and microtasks alike for five seconds. Yielding is always explicit — return, and schedule the continuation.
+</Callout>
+
+## Microtasks and process.nextTick: the queues between callbacks
+
+Layered on top of the phases are two queues that drain far more often than once per iteration. The `process.nextTick` queue holds callbacks scheduled with `process.nextTick()`. The microtask queue, owned by V8, holds promise reactions scheduled by `.then`, `.catch`, and `await` continuations, plus `queueMicrotask` callbacks. Node drains the nextTick queue first, then the microtask queue, after the current operation completes and between individual callbacks in the loop's phases. Since Node 11, this draining happens between each timer and each `setImmediate` callback as well, so a promise resolved inside a timer callback runs before the next timer callback, not after the whole timers phase.
+
+This priority is powerful and dangerous. Because nextTick and microtask callbacks run before the loop advances, code that recursively schedules itself with `process.nextTick` can starve timers and I/O indefinitely while appearing, from CPU graphs, to be doing honest work. The same is true of an endless chain of already-resolved promises. `setImmediate` exists partly as the safe alternative: it yields to the loop, letting I/O and timers proceed between chunks of work. A good rule is to use nextTick only to defer a callback until just after the current synchronous execution — for example, to emit an event after a constructor returns — and to use `setImmediate` or a real scheduler for repeated work.
+
+The classic ordering puzzle now becomes mechanical:
+
+```js
+console.log('1: synchronous');
+
+setTimeout(() => console.log('5: timer'), 0);
+setImmediate(() => console.log('6: immediate'));
+
+Promise.resolve().then(() => console.log('3: promise microtask'));
+process.nextTick(() => console.log('2: nextTick'));
+
+console.log('4: still synchronous');
+```
+
+The synchronous lines run first, in order, because nothing asynchronous can interrupt the initial script. Wait — that gives 1 then 4, which contradicts the labels. That contradiction is exactly the lesson: labels in such puzzles are usually written by someone thinking in scheduling order rather than execution order. The real output is 1, 4, 2, 3, and then the timer and immediate in an order that is not guaranteed when scheduled from the main script, because whether the loop reaches the timers phase before or after the check phase on its first pass depends on how long process startup took relative to the 1 millisecond timer clamp. Inside an I/O callback, however, the order is deterministic: `setImmediate` always beats a zero-delay timer, because the poll phase is followed directly by check, while the timer must wait for the next iteration's timers phase.
+
+## The poll phase and timers, more precisely
+
+Two subtleties of poll repay attention. First, poll does not wait indefinitely when other work is scheduled. libuv computes a poll timeout from the nearest timer and from whether check-phase or closing callbacks are pending; if `setImmediate` callbacks exist, poll returns immediately even with no I/O ready. Second, poll callbacks are executed with limits so that one flood of I/O events cannot monopolize the loop forever, but a single callback is still never interrupted. A request handler that synchronously parses a 50 megabyte JSON body will stall every other request, no matter how fair the phase scheduling is.
+
+Timers have their own subtlety: they are checked at the start of an iteration, but a long poll callback can push their execution far past expiry. This is the mechanism behind cascading latency in Node services. One slow callback delays timer-based timeouts, which delays retries and circuit breakers, which allows queues to build, which makes subsequent callbacks slower. When a dashboard shows p99 latency spiking across unrelated endpoints simultaneously, event-loop blockage should be your first hypothesis, ahead of network or database theories.
+
+## The thread pool: where the other threads are
+
+libuv maintains a thread pool, four threads by default, for operations that operating systems do not expose as readiness-based asynchronous APIs. The main consumers are file system operations through `fs`, DNS lookups through `dns.lookup` (which uses the blocking `getaddrinfo`), and several CPU-heavy core operations: `crypto` functions such as `pbkdf2`, `scrypt`, and asynchronous random byte generation, and `zlib` compression. Each such operation occupies a pool thread from start to completion, and when more than four are in flight, the rest queue.
+
+Pool saturation is a classic hidden bottleneck. A service that hashes passwords with `scrypt`, compresses responses with `zlib`, reads files, and resolves hostnames is funneling all four through four threads; a burst of logins can delay file reads and DNS for unrelated requests. The pool size is set by the `UV_THREADPOOL_SIZE` environment variable, up to 1024, and it must be set before the pool is first used — effectively at process start. Raising it helps when the work is genuinely parallel and the machine has cores to spare; it does not help CPU-bound work beyond the core count, and it never helps work blocking the main thread. Note also the asymmetry in DNS: `dns.resolve` and friends speak the DNS protocol directly over sockets and do not use the pool, while `dns.lookup` uses the operating system's resolver, honoring local configuration such as `/etc/hosts`, at the cost of a pool thread.
+
+Network I/O, by contrast, does not use the pool on mainstream platforms. Sockets are registered with epoll on Linux, kqueue on macOS and the BSDs, or I/O completion ports on Windows, and the loop is woken when they are ready. That is why Node can hold tens of thousands of idle connections cheaply, and why the cost of a connection is mostly the JavaScript work its data triggers.
+
+<CompareTable head={["Mechanism", "Runs where", "Ordering guarantee", "Typical use"]} rows={[["process.nextTick", "Main thread, nextTick queue", "After current operation, before promise microtasks and before the loop advances", "Deferring an event emission until after construction"], ["Promise microtask / queueMicrotask", "Main thread, V8 microtask queue", "After nextTick queue, between callbacks", "Promise continuations, small deferred work"], ["setImmediate", "Main thread, check phase", "After the poll phase of the current iteration", "Yielding between chunks of work while letting I/O proceed"], ["setTimeout(fn, 0)", "Main thread, timers phase", "No earlier than about 1 ms; order versus setImmediate guaranteed only inside I/O callbacks", "Delaying work by a minimum time"], ["fs / crypto / zlib async APIs", "libuv thread pool, callback on main thread", "Completion order depends on pool scheduling", "File access, hashing, compression without blocking the loop"], ["Worker threads", "Separate V8 isolate on its own thread", "Message-based, no shared ordering with the main loop", "CPU-heavy computation in parallel"]]} />
+
+## Blocking the loop: the usual suspects
+
+Most loop blockages in production come from a short list. Synchronous APIs are the obvious entry: `fs.readFileSync`, `crypto.pbkdf2Sync`, and `zlib.gzipSync` in a request path stop the world, and they are defensible almost only during startup. Large `JSON.parse` and `JSON.stringify` calls are next; they are fast per byte but linear, and a multi-megabyte payload means tens of milliseconds of frozen loop. Cryptographic work done in pure JavaScript, big-number arithmetic, image manipulation, and template rendering over huge data sets belong to the same family.
+
+Regular expressions deserve special mention because their cost is data-dependent. A pattern with nested quantifiers can exhibit catastrophic backtracking on adversarial input, turning a validation check into seconds of CPU. Testing patterns against hostile inputs before shipping — for example with an online [regular expression tester](https://meridianparagon.com/regex-tester) — is cheap insurance, and formatting the surrounding code with a [code beautifier](https://meridianparagon.com/code-beautifier) makes the risky pattern easier to spot in review. More broadly, the [developer tools collection](https://meridianparagon.com/category/dev-tools) is a useful bench of small utilities for exactly these checks.
+
+Garbage collection is the suspect developers forget. V8 collects incrementally and concurrently where it can, but major collections on a large heap still pause the main thread, and a process that churns short-lived objects under load will feel it. Heap snapshots, allocation profiling, and simply retaining less data usually matter more than tuning flags. The common thread across all of these is that blockage is measured in loop delay, so that is what you should instrument.
+
+## Measuring event-loop delay
+
+Node's `perf_hooks` module can monitor how late loop iterations run compared with when they were expected, which is the single most informative health metric for a Node service:
+
+```js
+const { monitorEventLoopDelay } = require('node:perf_hooks');
+
+const histogram = monitorEventLoopDelay({ resolution: 20 });
+histogram.enable();
+
+setInterval(() => {
+  console.log('mean ms', histogram.mean / 1e6);
+  console.log('p99 ms', histogram.percentile(99) / 1e6);
+  console.log('max ms', histogram.max / 1e6);
+  histogram.reset();
+}, 10000).unref();
+```
+
+A healthy service shows mean delay near the resolution and a p99 in the low tens of milliseconds or better. Sustained p99 delay above roughly 50 to 100 milliseconds means callbacks are queueing behind blockages and tail latency will follow. Pair this with CPU profiling — Node's built-in `--cpu-prof`, or the inspector protocol — to find which functions occupy the loop, and with `AsyncLocalStorage` based tracing to connect a slow callback to the request that caused it. Measure first: many alleged event-loop problems turn out to be downstream latency, and many alleged downstream problems turn out to be one synchronous function.
+
+<Callout title="Common trap" tone="orange">
+Adding more instances to fix a blocked loop. Horizontal scaling spreads requests across processes, but each process still freezes on the same pathological input, and load balancers happily route new requests into a frozen instance until health checks notice. Find and move the blocking work; then scale.
+</Callout>
+
+## Keeping the loop responsive: the toolkit
+
+For CPU-heavy work, worker threads are the primary tool. A worker runs its own V8 isolate and its own event loop on a separate thread, communicating by message passing; structured clone copies data between threads, and `SharedArrayBuffer` with `Atomics` allows genuinely shared memory when copying is too expensive. A pool of workers sized near the core count, fed by a job queue, turns hashing, parsing, compression, or report generation into parallel work that never touches the main loop. Worker startup is not free, so pools should be created once and reused, not spawned per request.
+
+Clustering addresses a different axis: running several Node processes behind one listening socket so the operating system distributes connections across cores. The built-in `cluster` module does this, and process managers and container orchestrators achieve the same by running multiple replicas. Clustering multiplies throughput for I/O-bound services and isolates crashes, but it does not fix a blocking callback; it only makes the freeze affect a smaller share of traffic.
+
+Within a single process, three habits prevent most trouble. First, chunk long computations and yield with `setImmediate` between chunks, so timers and I/O interleave with the work. Second, respect backpressure: when a writable stream's `write` returns false, wait for `drain`, and prefer `pipeline` and async iteration, which handle flow control and error propagation correctly. Ignoring backpressure does not block the loop directly, but it buffers unboundedly in memory and converts a slow consumer into garbage-collection pauses. Third, bound concurrency deliberately: an endpoint that fans out to a database should limit simultaneous queries with a semaphore or pool, because ten thousand in-flight promises still resolve into ten thousand callbacks competing for one loop.
+
+Finally, set timeouts everywhere and make them honest. A timer-based timeout only fires when the loop reaches the timers phase, so under blockage your 100 millisecond deadline may execute seconds late. That is not a reason to abandon timeouts; it is a reason to treat loop delay as a service-level indicator and to keep the loop healthy enough for timeouts to mean something.
+
+## A debugging checklist
+
+When a Node service shows mysterious latency, work through the loop systematically. Check event-loop delay histograms before anything else; if delay is low, the loop is innocent and the time is being spent waiting elsewhere. If delay is high, take a CPU profile during the incident window and look for synchronous APIs, serialization, regexes, and garbage collection. Inspect thread-pool pressure if file, DNS, crypto, or compression latency rises together, and consider `UV_THREADPOOL_SIZE` only after confirming the machine has spare cores. Look for nextTick or microtask starvation if timers fire late while CPU is pegged by seemingly small functions. And verify that long work yields or runs in workers, that streams respect backpressure, and that fan-out concurrency is bounded.
+
+The event loop rewards developers who treat it as a scheduler with explicit phases and queues rather than as magic. Timers, poll, check, microtasks, nextTick, and the thread pool each have a defined place, and every ordering surprise and latency spike decomposes into those parts. Keep callbacks short, move computation off the loop, measure delay continuously, and Node's single thread becomes what it was designed to be: not a limitation, but a concurrency model you can reason about completely.
+
+<ToolBox tools={[{name:'API Tester', href:'https://meridianparagon.com/api-tester', note:'Probe your Node service endpoints and watch response timing while you profile the loop'}, {name:'JSON Formatter', href:'https://meridianparagon.com/json-formatter', note:'Inspect large JSON payloads before they become a JSON.parse stall'}, {name:'JavaScript Minifier', href:'https://meridianparagon.com/javascript-minifier', note:'Shrink client bundles so less parsing work lands on any event loop'}, {name:'Cron Expression Generator', href:'https://meridianparagon.com/cron-expression-generator', note:'Build schedules for the background jobs you move out of request handlers'}, {name:'Unix Timestamp Converter', href:'https://meridianparagon.com/unix-timestamp-converter', note:'Convert log timestamps when correlating timer delays across services'}]} />

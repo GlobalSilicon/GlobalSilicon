@@ -1,0 +1,114 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# CSS Animations and View Transitions: Motion That Explains, Not Decorates
+
+Motion on the web has a reputation problem. Used carelessly, it is the bouncing banner, the auto-playing carousel, the modal that swoops in from an unrelated corner while the user is trying to read. Used well, motion is information: it shows where an element came from, where it went, what changed, and what stayed the same. When a thumbnail expands into the article hero it represents, the interface is telling a story about identity — this is the same thing, now bigger. When a deleted row collapses and its neighbors slide up to close the gap, the layout explains itself without a word of text. The difference between decoration and communication is not taste; it is whether the movement answers a question the user was already asking.
+
+For years, building that kind of motion meant JavaScript libraries, manual FLIP calculations, and a great deal of fragile bookkeeping. That has changed. CSS transitions and keyframe animations have matured into a complete system for state-change and ambient motion, the Web Animations API exposes the same engine to JavaScript with precise control, and the View Transitions API now lets the browser itself animate between two states of a page — or even between two separate documents — by snapshotting the old state, capturing the new one, and cross-fading or morphing between them with ordinary CSS. This article explains the whole toolkit as one coherent system: when to reach for transitions, keyframes, or script-driven animation; how view transitions actually work under the hood; how to keep motion at sixty frames per second; and how to respect users who need motion reduced or removed entirely.
+
+<KeyTakeaways items={["CSS transitions animate between two states; keyframe animations run a defined sequence; the Web Animations API controls the same engine from JavaScript.", "View transitions snapshot the old page state, capture the new state, and animate between them using CSS pseudo-elements you can style.", "Naming elements with view-transition-name lets the browser morph a thumbnail into a hero instead of cross-fading the whole page.", "Cross-document view transitions bring the same effect to multi-page sites with a few lines of CSS and no JavaScript framework.", "Animate transform and opacity for compositor-driven motion; animating layout properties causes jank and expensive reflows.", "Always honor prefers-reduced-motion: motion should clarify the interface, never make it unusable for people sensitive to movement."]} />
+
+## Three tools, three jobs: transitions, keyframes, and the Web Animations API
+
+The foundation is the CSS transition. A transition says: when this property changes value, do not snap to the new value — interpolate over a duration with a timing function. Transitions are ideal for state changes driven by classes, pseudo-classes, or attribute changes: a button darkening on hover, a panel sliding open when a class is added, a card lifting on focus. Their great virtue is that they are declarative and interruptible. If the state flips back mid-flight, the browser reverses smoothly from the current position rather than jumping, because the transition is tied to the property value rather than to a script timeline.
+
+Keyframe animations cover the cases transitions cannot: multi-step sequences, looping ambient motion, and animations that run on load rather than in response to a change. A `@keyframes` rule defines stops along a timeline — percentages or the keywords `from` and `to` — and the `animation` properties control duration, delay, iteration count, direction, fill mode, and timing. A loading shimmer, a pulsing status dot, a staggered entrance for list items: these are keyframe jobs. The fill mode deserves attention because it causes a classic bug: without `animation-fill-mode: backwards`, an element with an animation delay flashes in its un-animated state before the first keyframe applies; without `forwards`, it snaps back when the animation ends. Deliberate use of fill modes, or better, designing the resting state to match the final keyframe, eliminates a whole category of flicker.
+
+The Web Animations API, exposed through `element.animate()`, is the same engine with a JavaScript handle. It shines when animation parameters are computed at runtime — animating an element from its measured position to a target, sequencing effects with promises via `animation.finished`, pausing, reversing, or scrubbing playback in response to gestures. A useful rule of thumb: if the motion is known at authoring time, declare it in CSS where designers can see and tune it; if it depends on runtime measurements or user input, drive it from script. All three tools share the same timing model, the same easing functions, and the same performance characteristics, so skills transfer directly between them.
+
+Timing functions are where motion gets its character. The built-in keywords — `ease`, `ease-in`, `ease-out`, `ease-in-out`, `linear` — are cubic Bézier curves, and `cubic-bezier()` lets you define your own. For interface motion, ease-out curves generally feel best for elements entering or responding, because they start fast, acknowledging the user's action immediately, then settle gently. Ease-in suits elements leaving, accelerating away. Long, symmetrical ease-in-out curves feel sluggish for direct manipulation because the element seems to hesitate before obeying. Duration matters just as much: most UI transitions belong between 150 and 400 milliseconds, scaled with distance and size. A tooltip fade at 150ms feels responsive; a full-screen panel at 500ms can feel deliberate; anything over a second in a productivity interface feels like the software is showing off. The newer `linear()` timing function, which accepts a list of points, finally makes spring-like and bounce easings expressible in pure CSS by sampling a physics curve into stops — a significant upgrade for interfaces that want organic motion without a JavaScript physics library.
+
+## Performance: animate what the compositor can handle
+
+Not all properties are equal. Changing `transform` or `opacity` can be handled by the compositor — the part of the browser that assembles already-painted layers — without repainting or relaying out the page. Changing `width`, `height`, `top`, `left`, or `margin` forces layout recalculation on every frame, and changing `background-color` or `box-shadow` forces repaint. On a simple page the difference may be invisible; on a complex page, or a mid-range phone, layout-animating motion stutters while transform-based motion stays smooth. The practical rule is to express movement as `translate`, scaling as `scale`, and fading as `opacity`, and to treat layout-property animation as a deliberate exception that must justify itself.
+
+This constraint shapes technique. Expanding a card is usually faked by scaling a clone or by animating a clip path rather than animating height. The FLIP technique — First, Last, Invert, Play — exists precisely to convert layout changes into transforms: record the element's starting rectangle, apply the layout change, record the ending rectangle, apply a transform that makes it look as if it never moved, then transition that transform to identity. The browser does one layout, and the visible motion is pure compositor work. FLIP is the manual ancestor of view transitions, and understanding it makes the newer API feel obvious: the browser has simply taken over the snapshotting and interpolation that FLIP libraries used to hand-roll.
+
+Two further performance notes are worth internalizing. First, `will-change` is a hint to promote an element to its own layer ahead of time; sprinkled everywhere it wastes memory and can make things slower, so apply it narrowly, ideally just before an animation and remove it after. Second, respect the frame budget: at sixty frames per second the browser has roughly sixteen milliseconds for scripting, style, layout, paint, and compositing combined. Motion that triggers synchronous layout reads inside animation frames — measuring elements after mutating them, in a loop — blows that budget reliably. Batch reads before writes, and prefer letting CSS run the animation while JavaScript stays out of the per-frame path entirely.
+
+While prototyping easing and keyframes, generators shorten the loop: build a starting sequence with a [CSS animation generator](https://meridianparagon.com/css-animation-generator), then tune the visual treatment with a [gradient maker](https://meridianparagon.com/gradient-maker) for the surfaces being animated. Both are part of the free [design tools collection](https://meridianparagon.com/category/design-tools) at MeridianParagon, handy when iterating on motion without touching production code.
+
+## View transitions: the browser learns to morph
+
+The View Transitions API addresses the hardest common case: animating between two states of a page where elements move, resize, appear, and disappear all at once. The classic example is a list-to-detail navigation, where a thumbnail in a grid becomes the hero image on the detail view. Doing this manually requires cloning elements, fixing positions, and choreographing fades — the FLIP dance at page scale. With view transitions, you wrap the DOM update in a single call and let the browser do the bookkeeping:
+
+```js
+document.startViewTransition(() => {
+  // Update the DOM to the new state here.
+  renderDetailView(itemId);
+});
+```
+
+When `startViewTransition` is called, the browser captures a snapshot of the current page. It then runs your callback, which changes the DOM, captures the new state, and constructs a tree of pseudo-elements — `::view-transition`, containing `::view-transition-group` elements, each holding `::view-transition-old` and `::view-transition-new` snapshots — that it animates according to CSS you control. By default, the old snapshot fades out while the new one fades in, a simple cross-fade of the whole page. That default alone already softens abrupt state changes, but the real power comes from naming individual elements.
+
+Assigning a `view-transition-name` to an element tells the browser to capture it separately and animate it as its own group. If the same name exists in the old and new states, the browser morphs between them: the snapshot moves and resizes from the old geometry to the new, cross-fading content along the way. That is the thumbnail-to-hero effect in one declaration:
+
+```css
+.hero-image {
+  view-transition-name: hero;
+}
+
+::view-transition-old(hero),
+::view-transition-new(hero) {
+  animation-duration: 350ms;
+}
+```
+
+Names must be unique within a state — two elements sharing a name in the same snapshot invalidates the transition — which is why dynamic lists assign names programmatically, for example giving the clicked item's thumbnail the hero name just before starting the transition and clearing it afterward. Elements that exist in only one state simply fade or can be given enter and exit animations through their old or new pseudo-elements. The group pseudo-element itself can be styled to control the morph's timing, and because snapshots are images, properties like `object-fit` and `mix-blend-mode` become relevant when old and new aspect ratios differ; the default blending can produce a brief double-exposure look that careful styling — often disabling the default cross-fade for named groups so the morph carries the effect — resolves.
+
+Newer refinements make the API expressive enough for real design systems. Transition types let you tag a transition — forward navigation versus back, for instance — and style each differently through the `:active-view-transition-type()` pseudo-class, so moving deeper into a hierarchy slides one way and returning slides the other. The `view-transition-class` property lets many elements share styling without sharing a name, which solves the old problem of writing identical pseudo-element rules for every list item. And the transition object returned by `startViewTransition` exposes promises — `ready`, `finished`, `updateCallbackDone` — so script can synchronize work with the animation, skip it when conditions change, or wait for completion before proceeding. Feature detection is a one-liner, and the fallback is graceful: browsers without support simply apply the DOM change instantly, which is exactly the progressive-enhancement story a platform feature should have.
+
+<Callout title="Snapshots are images, not live elements">
+During a view transition, the old and new states are rendered as snapshot images in a pseudo-element tree above the page. The real DOM is already in its new state underneath. This is why text in a morphing element can look briefly stretched or blurred, why interactive elements cannot be clicked mid-transition, and why keeping durations short matters. Design transitions as a bridge between two stable states, not as a stage the user lingers on.
+</Callout>
+
+## Cross-document transitions: multi-page sites join in
+
+The most quietly revolutionary part of the API is that it is not limited to single-page applications. Cross-document view transitions animate navigation between separate HTML documents — the classic multi-page site — with a small CSS opt-in on both pages:
+
+```css
+@view-transition {
+  navigation: auto;
+}
+```
+
+With that rule in place, same-origin navigations capture the outgoing page, load the incoming page, and animate between them using the same pseudo-element machinery, including named-element morphs when both documents assign the same `view-transition-name` to corresponding elements. A product listing and a product page on a server-rendered site can share the thumbnail-to-hero morph that previously required a JavaScript framework and client-side routing. Events such as `pageswap` and `pagereveal` let pages customize the transition at navigation time — assigning names based on which link was clicked, or choosing a type based on direction — and the whole mechanism degrades to ordinary navigation where unsupported.
+
+This matters beyond aesthetics. Multi-page architectures have real advantages in resilience, simplicity, and first-load performance, and the perceived smoothness of app-like transitions was one of the strongest arguments against them. Cross-document view transitions remove that argument: a content site, a documentation portal, or a server-rendered store can feel fluid without taking on a client-side router. It is a good example of the platform absorbing a capability that used to require heavy machinery, and returning it as a few lines of declarative CSS.
+
+## Scroll-driven animation and other modern additions
+
+Motion tied to scroll position used to require scroll event listeners and per-frame script — a reliable recipe for jank. Scroll-driven animations move that relationship into CSS: an animation's timeline can be the scroll progress of its container or the element's passage through the viewport, using `animation-timeline: scroll()` or `view()`. Reading-progress bars, parallax headers, and reveal-on-enter effects become declarative, compositor-friendly, and free of main-thread scroll handling. Used with restraint — progress indication and gentle reveals rather than elements flying in from every edge — they add orientation cues that help users understand where they are in a long document.
+
+Several smaller additions round out the modern toolkit. The `transition-behavior: allow-discrete` property and `@starting-style` rule finally make it possible to transition elements from `display: none` and to animate entry from a defined starting state, closing a gap that forced awkward JavaScript workarounds for dialogs and popovers. Animating to and from intrinsic sizes such as `height: auto` has historically been impossible because there was no numeric value to interpolate; the `interpolate-size` property and `calc-size()` function address exactly that, enabling smooth accordion and disclosure animations without measuring heights in script. Individually these are conveniences; together they signal a platform steadily removing the reasons developers reached for animation libraries in the first place.
+
+## Accessibility: motion is optional, clarity is not
+
+Every discussion of web motion must include the people for whom motion is not a delight but a problem. Vestibular disorders can make parallax, large-scale movement, and zooming effects genuinely nauseating; attention-related conditions can make ambient animation a constant distraction; and some users simply prefer a calmer interface. Operating systems expose this preference, and CSS can read it through the `prefers-reduced-motion` media query. Honoring it is not optional polish — it is part of the feature:
+
+```css
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+```
+
+A blanket rule like that is a safe baseline, but thoughtful design goes further: replace movement with opacity fades rather than removing feedback entirely, disable parallax and auto-playing ambient animation, and for view transitions, either skip the transition or reduce it to a short cross-fade when reduced motion is preferred — checking the media query in script before calling `startViewTransition`, or neutralizing the pseudo-element animations in CSS. The goal is that a user who opts out of motion loses nothing informational: every state change that motion would have explained must still be understandable from the static result, through focus management, headings, and clear layout. If an interface only makes sense while it is moving, the design — not the user — has the problem.
+
+Relatedly, motion should never be the sole carrier of meaning, should not move content the user is trying to read or click, and should be pausable when it runs continuously, as the Web Content Accessibility Guidelines require for auto-updating content. A shimmer that runs forever, a carousel that advances under the cursor, a badge that pulses indefinitely — each is a small tax on attention. The best interface motion is brief, purposeful, and then still.
+
+## A practical workflow for adding motion
+
+Teams that ship good motion treat it as a system rather than a series of one-off effects. Start with tokens: a small set of durations and easing curves with names — fast, standard, emphasized — defined as custom properties and used everywhere, so the product moves with one accent instead of fifty. Decide which state changes deserve animation by asking what question the motion answers: where did this come from, where did it go, what changed, what is still loading. If no question is being answered, cut the effect. Prototype view transitions early on the highest-value navigation — list to detail, tab switches, route changes — because named-element morphs deliver the largest perceived-quality gain for the least code.
+
+Then verify like an engineer. Test on a mid-range phone, not only a desktop with a discrete GPU. Use browser developer tools to slow animations down, inspect the view-transition pseudo-element tree, and check for layout thrash in performance traces. Test with reduced motion enabled at the operating-system level. Test the fallback path in a browser without view-transition support to confirm the experience degrades to instant, correct state changes. And test interruption: clicking rapidly, navigating back mid-transition, resizing during an animation. Motion bugs live at the edges, and the edges are exactly where users with the least patience will meet them.
+
+## Conclusion
+
+CSS animation has grown from a novelty into the primary language of interface motion, and view transitions are its most significant recent addition: the browser now snapshots, morphs, and cross-fades between states — within a page or across documents — using styling you already know. Transitions handle state changes, keyframes handle sequences, the Web Animations API handles runtime control, scroll-driven timelines handle scroll-linked effects, and view transitions handle the page-scale choreography that used to demand a library. The craft lies in restraint: animate transform and opacity, keep durations short and easings purposeful, name the elements whose identity should persist across a change, and always provide a reduced-motion path. Motion that explains where things came from and where they went makes an interface feel intelligent. Motion that merely decorates makes it feel slow. The platform now gives you everything needed for the former — the rest is judgment.
+
+<ToolBox tools={[{name:'CSS Animation Generator', href:'https://meridianparagon.com/css-animation-generator', note:'Prototype keyframe sequences and timing before writing production CSS'}, {name:'Gradient Maker', href:'https://meridianparagon.com/gradient-maker', note:'Design gradient surfaces for animated cards, heroes, and shimmer effects'}, {name:'Box Shadow Generator', href:'https://meridianparagon.com/box-shadow-generator', note:'Tune elevation shadows for elements that lift and settle during motion'}, {name:'Color Picker', href:'https://meridianparagon.com/color-picker', note:'Pick exact colors for animated states, highlights, and focus rings'}, {name:'CSS Grid and Flexbox Generator', href:'https://meridianparagon.com/css-grid-flexbox-generator', note:'Build the layouts whose items will animate, morph, and reorder'}]} />
