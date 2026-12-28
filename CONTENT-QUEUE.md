@@ -63,9 +63,21 @@ Rules: English, CS/tech only, 1500+ words research-level, local generated cover 
 49. speech-recognition-explained (Artificial Intelligence)
 50. kubernetes-basics-explained (Software Engineering)
 
+## Done (batch 6, 2026-12-28) — 10 posts
+51. react-server-components (Web Development)
+52. sorting-algorithms-deep-dive (Computer Science)
+53. phishing-social-engineering (Cybersecurity)
+54. transformer-architecture (Artificial Intelligence)
+55. system-design-basics (Software Engineering)
+56. progressive-web-apps (Web Development)
+57. blockchain-consensus-explained (Computer Science)
+58. trees-and-heaps (Computer Science)
+59. reinforcement-learning (Artificial Intelligence)
+60. observability-logging (Software Engineering)
+
 ## Next batches (rotate 5 categories, demand-led)
-Batch 6: React Server Components; Sorting Algorithms Deep Dive; Phishing & Social Engineering; Transformer Architecture; System Design Basics; Progressive Web Apps; Blockchain & Consensus; Data Structures: Trees & Heaps; Reinforcement Learning; Observability & Logging.
-Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 50/1000.
+Batch 7: GraphQL Deep Dive; Linked Lists & Stacks & Queues; Malware & Ransomware Defense; Computer Vision Transformers; API Design Best Practices; Web Accessibility; Distributed Systems & CAP Theorem; Dynamic Programming Advanced; Generative AI Agents; Site Reliability Engineering.
+Then continue: generate 10-topic batches across Algorithms / Web / AI / Security / Software Engineering / Systems / Databases / DevOps / Mobile / Data, checking slug uniqueness against content/posts.ts before writing. Progress: 60/1000.
 
 ## Tool-link rotation log
 Batch 1 tools used per post are recorded in each MDX ToolBox. Rotate; do not repeat same five.

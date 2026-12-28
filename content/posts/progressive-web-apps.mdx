@@ -1,0 +1,155 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Progressive Web Apps: Installable, Offline-Capable Web Experiences
+
+The web won distribution and lost presence. A website can be reached by anyone with a link, updated instantly, and indexed by search engines — yet for years it could not sit on a home screen, work in a tunnel, or send a notification when something changed. Native apps could do all of that, at the price of app-store gatekeeping, separate codebases per platform, and install friction that most products cannot survive. Progressive Web Apps, or PWAs, are the web's answer to that trade: ordinary websites, built with ordinary web technology, that progressively gain app-like capabilities — installability, offline operation, background sync, and push notifications — where the browser and device support them, and degrade gracefully where they do not.
+
+The word "progressive" is the philosophy in miniature. A PWA is not a different kind of artifact; it is a website that starts from a solid baseline — fast, responsive, accessible, served over HTTPS — and layers on enhancements. Three technical pillars carry most of the weight: a web app manifest that describes how the app should look when installed, a service worker that intercepts network requests and enables offline behavior, and the secure, responsive foundation that makes both trustworthy. This article explains each pillar in depth, walks through caching strategies and their failure modes, covers installability and the app lifecycle, and ends with an honest assessment of where PWAs shine, where platform limits still bite, and how to decide whether one is right for your product.
+
+<KeyTakeaways items={["A PWA is a website enhanced in layers: HTTPS and responsive design as the foundation, a web app manifest for installability, and a service worker for offline capability.", "The service worker is a programmable network proxy running separately from the page; its install, activate, and fetch lifecycle is where offline behavior is defined.", "Caching strategy is a per-resource decision: cache-first for static assets, network-first for fresh data, stale-while-revalidate for the large middle ground.", "Installability requires a manifest with name, icons, start URL, and display mode, plus a service worker with a fetch handler, all served over HTTPS.", "PWAs excel at reach, update speed, and cost; native still wins for deep device integration, heavy graphics, and store-driven discovery."]} />
+
+## Why progressive enhancement, why now
+
+The economic case is straightforward. Every step between a user discovering a product and using it loses people, and native install flows have many steps: find the store listing, wait for a large download, grant permissions, create an account. A PWA collapses that funnel — the user is already using the product in the browser, and installation, when offered, takes seconds and megabytes rather than minutes and hundreds of megabytes. Updates are equally frictionless: deploy to your server and every user is current on next launch, with no store review queue and no population stranded on old versions. One codebase serves phone, tablet, and desktop, and the same URLs that power the app remain linkable, shareable, and indexable.
+
+The technical case matured alongside. Service workers, the Cache Storage API, IndexedDB, the manifest format, and push messaging are supported across Chromium-based browsers on desktop and Android, with Safari supporting service workers and home-screen installation on iOS and, since iOS 16.4, web push for installed web apps. Capabilities that once required native bridges — camera, geolocation, file system access on desktop, Web Share, badging, periodic background sync in Chromium — keep arriving through web platform APIs. The result is that the decision is no longer "web or app" but a spectrum, and PWAs occupy the point on it where reach and capability overlap most.
+
+It is equally important to say what a PWA is not. It is not a wrapper around a website pretending to be native, and it is not a framework you adopt. React, Vue, Angular, Svelte, or plain JavaScript all work; the defining artifacts are the manifest and the service worker, both plain web standards. Nor does "progressive" excuse a slow, fragile baseline. A PWA whose first load ships megabytes of JavaScript has failed before the service worker ever registers, because the users who most need offline resilience are usually the ones on the worst connections and cheapest devices.
+
+## The foundation: HTTPS, responsiveness, and performance
+
+Service workers require a secure context, which in practice means HTTPS everywhere — a requirement that is also simply good hygiene, protecting users from network tampering and unlocking the rest of the modern platform. Beyond that, the foundation is the discipline of fast, responsive web development: layouts that adapt from watch to widescreen, touch targets sized for fingers, text that remains readable without zooming, and performance budgets treated as features. Core Web Vitals give this discipline measurable targets — largest contentful paint for loading, interaction to next paint for responsiveness, cumulative layout shift for stability — and they matter doubly for PWAs, because an installed app that feels sluggish betrays the promise its icon made.
+
+Asset weight is where budgets are won or lost. Images dominate most pages, so responsive sizes, modern formats, and compression are not polish but architecture; a hero image should be [compressed to the size it will actually be displayed at](https://meridianparagon.com/image-compressor) rather than shipped at camera resolution. JavaScript is the other budget-killer, because every kilobyte must be downloaded, parsed, and executed on possibly modest hardware; code splitting by route, lazy loading below-the-fold features, and [minifying the bundles you ship](https://meridianparagon.com/javascript-minifier) keep the app shell lean. Both tools sit in the free [image tools](https://meridianparagon.com/category/image-tools) and developer collections on MeridianParagon, and the habit they support — measuring what you ship — is the real point. A service worker can cache an app shell so repeat visits are instant, but it cannot rescue a first visit that timed out.
+
+## The web app manifest: identity and installation
+
+The manifest is a JSON file, linked from the page, that tells the browser how the app should present itself when installed: its name and short name, icons at the sizes launchers require, the start URL to open, the display mode — standalone hides browser chrome and feels most app-like, while minimal-ui and browser retain progressively more of it — theme and background colors for the splash screen and status bar, orientation preferences, and shortcuts to key actions. It is a small file with an outsized effect on perceived quality: the right icon, name, and splash colors are the difference between an app that feels native and a bookmark that feels accidental.
+
+```json
+{
+  "name": "Field Notes",
+  "short_name": "Notes",
+  "start_url": "/app/?source=pwa",
+  "scope": "/app/",
+  "display": "standalone",
+  "background_color": "#101828",
+  "theme_color": "#101828",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "New note", "url": "/app/new" },
+    { "name": "Recent", "url": "/app/recent" }
+  ]
+}
+```
+
+Details matter here. Icons should include a maskable variant so adaptive icon shapes on Android do not crop your artwork awkwardly, and they should be tested against light and dark launcher backgrounds. The scope defines which URLs belong to the app; navigation outside it opens in the browser, which is correct behavior for external links but surprising if your own routes fall outside. The start URL often carries a tracking parameter so analytics can distinguish installed launches from browser visits. Screenshots in the manifest enrich install prompts on supporting platforms, showing users what they are getting. None of this is glamorous, and all of it is the difference between an install prompt users trust and one they dismiss.
+
+## Service workers: a programmable network proxy
+
+The service worker is the heart of the PWA. It is a JavaScript file that the browser installs in the background, runs in its own thread separate from any page, and positions between the page and the network: every fetch the page makes can be intercepted, answered from cache, modified, or allowed through. It has no access to the DOM, communicates with pages by message passing, and is event-driven — woken for fetches, push messages, and sync events, then terminated when idle. That ephemerality is a feature: a service worker cannot leak memory across days or drain a battery by spinning, but it also means state must live in Cache Storage or IndexedDB, never in variables.
+
+The lifecycle has three acts. During install, the worker typically precaches the app shell — the HTML, CSS, JavaScript, and fonts needed to render the interface — so the app can start offline. During activation, it cleans up caches from previous versions and takes control of open pages. During its working life, the fetch handler implements the caching strategy. Updates follow a careful dance: when the browser detects a changed service worker file, the new version installs alongside the old but waits until all pages controlled by the old worker close, because swapping the network layer mid-session could serve a mix of old and new assets. Developers can shorten that wait with skipWaiting and clients.claim, but doing so safely requires versioned assets so old pages never request files that no longer exist. The update flow is the most common source of "my users see a stale app" bugs, and it rewards deliberate design: version your caches, prompt users when an update is ready, and never let the service worker file itself be cached by HTTP caches for long.
+
+```js
+// sw.js — precache the shell, then serve with a strategy per request type
+const VERSION = 'v3';
+const SHELL_CACHE = `shell-${VERSION}`;
+const RUNTIME_CACHE = `runtime-${VERSION}`;
+const SHELL = ['/app/', '/app/main.css', '/app/main.js', '/offline.html'];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL))
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(
+        keys.filter((k) => ![SHELL_CACHE, RUNTIME_CACHE].includes(k))
+            .map((k) => caches.delete(k))
+      ))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  // Navigations: network first, fall back to the cached shell offline
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request).catch(() => caches.match('/offline.html'))
+    );
+    return;
+  }
+
+  // Static assets: stale-while-revalidate
+  event.respondWith(
+    caches.open(RUNTIME_CACHE).then(async (cache) => {
+      const cached = await cache.match(request);
+      const network = fetch(request).then((response) => {
+        if (response.ok) cache.put(request, response.clone());
+        return response;
+      });
+      return cached || network;
+    })
+  );
+});
+```
+
+Registration is a few lines in the page, guarded by feature detection so unsupported browsers simply skip the enhancement — progressive enhancement in its purest form. Scope deserves attention: a service worker can only control pages at or below its own path, which is why it is usually served from the site root. And because the worker intercepts everything, a buggy fetch handler can break a site more thoroughly than almost any page bug; thorough testing in private windows, with the network throttled and then disabled, is not optional.
+
+## Caching strategies: matching freshness to resource type
+
+There is no single correct caching strategy, only correct matches between strategy and resource. Cache-first serves from cache and only touches the network on a miss: ideal for versioned static assets whose URLs change when content changes, dangerous for anything that must stay fresh. Network-first tries the network and falls back to cache: right for HTML documents and API responses where freshness matters but offline availability still beats an error page, provided a timeout prevents a hung network from hanging the app. Stale-while-revalidate answers instantly from cache while refreshing in the background, so the next visit is current: the best default for avatars, product images, and semi-static content. Cache-only and network-only bound the spectrum for precached shell files and for requests that must never be stored, such as authenticated mutations.
+
+| Strategy | Serves | Best for | Main risk |
+| --- | --- | --- | --- |
+| Cache-first | Cache, network on miss | Versioned JS/CSS, fonts, icons | Stale content if URLs are not versioned |
+| Network-first | Network, cache on failure | HTML, fresh API data | Slow on poor connections without a timeout |
+| Stale-while-revalidate | Cache now, refresh behind | Images, feeds, profile data | One-visit staleness by design |
+| Cache-only | Cache exclusively | Precached app shell | Missing entry means failure |
+| Network-only | Network exclusively | Payments, mutations, analytics | No offline behavior at all |
+
+Two storage systems complement the cache. Cache Storage holds request–response pairs and suits assets and API responses. IndexedDB holds structured data — the user's notes, queued actions, downloaded catalogue — with indexes and transactions, and is where offline-first data models live. Storage is generous but not infinite and not guaranteed: browsers may evict under pressure, particularly for sites the user has not installed or engaged with, so persistent storage should be requested for apps whose offline data matters, and the design should survive eviction by re-syncing rather than corrupting. Quotas, eviction, and the difference between "cached" and "saved" are where offline promises go to be tested.
+
+<Callout title="Offline is a spectrum, not a switch">
+Design offline behavior in tiers: the shell loads, previously seen content is readable, actions queue for later sync, and anything impossible offline says so clearly. Users forgive a queued message with a visible "will send when you reconnect" state. They do not forgive silent data loss.
+</Callout>
+
+## Beyond offline: sync, push, and device capabilities
+
+Once the service worker exists, several app-like capabilities come within reach. Background Sync lets the app register a sync event when a user performs an action offline — sending a message, submitting a form — and the browser fires it when connectivity returns, even if the tab has closed, so the worker can replay the queued request from IndexedDB. Periodic Background Sync, where supported, refreshes content on a schedule so an installed app opens with fresh data. Push notifications use the Push API with a server-side push service and VAPID keys; the service worker receives the message, shows a notification, and handles the click by focusing or opening the app at the right route. Used respectfully — permission requested in context, after the user understands the value, never on first load — push is the re-engagement channel that historically justified native apps. Used as a growth hack, it trains users to revoke permission permanently.
+
+The capability surface keeps widening. The Web Share API invokes the native share sheet. Badging shows unread counts on the installed icon. File System Access, on desktop Chromium, lets PWAs open and save real files, which is how serious editors and design tools now run in the browser. Camera, microphone, geolocation, Bluetooth, USB, and serial access are available behind permissions for the use cases that need them. Each capability should be feature-detected and layered, so the app remains fully functional where an API is absent and delightful where it is present. That layering is not a compromise; it is the defining engineering discipline of the platform.
+
+## Installability, distribution, and the app lifecycle
+
+Browsers decide when an app is installable — broadly, a valid manifest with name, icons, start URL, and display mode, a registered service worker with a fetch handler, HTTPS, and some engagement signal — and fire a beforeinstallprompt event the page can capture to offer installation at a moment of demonstrated value: after a user completes a task, returns for a third session, or explicitly taps an install button you render. Prompting on arrival, before any value is delivered, converts poorly and annoys reliably. On iOS, installation runs through the Share sheet's Add to Home Screen, so clear in-app guidance matters there; since iOS 16.4, installed web apps on iOS can also receive web push, closing a long-standing gap.
+
+Distribution is the PWA's quiet superpower. The app is discoverable through search, linkable in messages and documents, and shareable as a URL, with installation as an upgrade rather than a prerequisite. Where store presence is strategically necessary, PWAs can be packaged for Google Play as Trusted Web Activities and for the Microsoft Store directly, reusing the same codebase and update pipeline. The lifecycle after installation is mostly invisible: updates deploy with the website, storage persists with the origin, and uninstalling is as simple as removing the icon. Analytics should track installed launches separately, because installed users behave differently — more frequent, more loyal, more sensitive to regressions — and deserve to be measured as the distinct cohort they are.
+
+## Testing, pitfalls, and honest limitations
+
+PWA testing is a discipline of simulated adversity. Browser developer tools can audit installability, inspect caches, throttle the network to slow 3G, toggle offline mode, and simulate push and sync events; use them relentlessly. Test the update path specifically: deploy a new service worker while an old tab is open and confirm nothing breaks. Test first visit, repeat visit, installed launch, offline launch, and the moment connectivity returns mid-action. Test on a low-end Android device, not only on a flagship, because that is where parse time, memory limits, and storage eviction stop being theoretical.
+
+The pitfalls are well mapped. Caching the service worker script itself at the HTTP layer delays updates for a day. Precaching too much bloats installation and slows first load; precache the shell, runtime-cache the rest. Caching API responses without regard to authentication can leak one user's data to the next user of a shared device; keep private responses out of shared caches or clear them on sign-out. Assuming storage permanence loses user data to eviction. And treating the install prompt as a growth lever rather than a user decision burns the one prompt browsers give you.
+
+Limitations remain real. iOS support, while much improved, still lags in storage persistence, background execution, and some APIs, and every PWA on iOS runs in WebKit regardless of the browser brand. Deep operating-system integration — home-screen widgets, extensive background processing, advanced Bluetooth or NFC workflows, high-end gaming graphics — still favors native. Store discovery, in-app purchase economics, and platform featuring programs are native territory. A PWA is the right answer for content, commerce, productivity, communication, and the vast middle of software; it is not a universal replacement, and pretending otherwise helps no one.
+
+## Conclusion
+
+Progressive Web Apps resolve an old false choice. They keep the web's superpowers — reach, linkability, instant updates, one codebase — and add the capabilities that once required native development: installation, offline operation, background sync, and push. The recipe is standards all the way down: HTTPS and a fast responsive baseline, a manifest that gives the app an identity, and a service worker whose caching strategies are matched thoughtfully to each resource type. Build the baseline so it delights without enhancement, layer capabilities where the platform offers them, design offline behavior in honest tiers, and test under the adverse conditions your users actually inhabit. Do that, and the result is not a website pretending to be an app. It is an app that happens to be delivered by the most successful distribution system ever built.
+
+<ToolBox tools={[{name:'Image Compressor', href:'https://meridianparagon.com/image-compressor', note:'Shrink hero and icon imagery to protect the performance budget'}, {name:'JavaScript Minifier', href:'https://meridianparagon.com/javascript-minifier', note:'Trim bundle weight so the app shell loads fast on modest devices'}, {name:'CSS Minifier', href:'https://meridianparagon.com/css-minifier', note:'Reduce stylesheet size for quicker first paint'}, {name:'Favicon Generator', href:'https://meridianparagon.com/favicon-generator', note:'Produce the icon sizes install prompts and launchers expect'}, {name:'Meta Tag Generator', href:'https://meridianparagon.com/meta-tag-generator', note:'Set theme-color and social metadata for installed launches'}]} />

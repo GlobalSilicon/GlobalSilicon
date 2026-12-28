@@ -1,0 +1,119 @@
+import { Callout } from '@/components/Callout';
+import { KeyTakeaways, ToolBox } from '@/components/ArticleExtras';
+
+# Transformer Architecture Explained: Attention, Tokens, and the Engine Behind Modern AI
+
+In 2017, a Google research paper with a deceptively playful title — "Attention Is All You Need" — introduced an architecture that would quietly take over artificial intelligence. Within a few years, Transformers powered the large language models behind chatbots and code assistants, the vision models that classify and generate images, speech recognizers, protein-structure predictors, and recommendation systems. Understanding the Transformer is therefore not an academic exercise; it is the shortest path to understanding why modern AI behaves the way it does — its fluency, its context limits, its costs, and its characteristic failures.
+
+The core idea is elegant. Earlier sequence models, such as recurrent neural networks, processed words one at a time and squeezed everything they remembered into a fixed-size state, which made long-range relationships hard to learn and training painfully sequential. The Transformer abandons recurrence entirely. Every token in a sequence looks directly at every other token, decides how much each one matters, and builds its representation from a weighted mixture of the others. That operation — self-attention — is parallel across positions, which maps beautifully onto GPUs, and it gives every pair of tokens a direct path to influence each other regardless of distance.
+
+This article builds the architecture from first principles: tokenization and embeddings, queries, keys, and values, multi-head attention, positional information, the feed-forward blocks, residual connections and normalization, and the encoder, decoder, and encoder-decoder families. It then explains training at scale, why inference is dominated by memory bandwidth and the key-value cache, the quadratic cost that motivates a decade of efficiency research, and the variants — mixture of experts, rotary embeddings, grouped-query attention — that define today's frontier models.
+
+<KeyTakeaways items={["Self-attention lets every token directly weigh and mix information from every other token, replacing recurrence with parallel matrix operations.", "Queries, keys, and values are three learned projections of the same input; attention scores are scaled dot products passed through softmax.", "Multi-head attention runs several attention patterns in parallel, so different heads can track syntax, coreference, position, and semantics simultaneously.", "Positional encodings or rotary embeddings inject order, because attention itself is permutation-invariant.", "Inference cost is dominated by the KV cache and memory bandwidth, while training cost grows quadratically with sequence length."]} />
+
+## From recurrence to attention
+
+To appreciate the Transformer, consider what came before. Recurrent networks read a sentence left to right, updating a hidden state at each step. Information about the first word must survive every intermediate update to influence the last, gradients must flow backward through the same long chain, and training cannot parallelize across time steps because each state depends on the previous one. Attention mechanisms were first added to help recurrent models look back at relevant encoder states during translation, but Vaswani and colleagues asked a bolder question: if attention does the heavy lifting, why keep the recurrence at all?
+
+Removing recurrence bought three things. Parallelism: all positions are processed simultaneously with large matrix multiplications, exactly what GPUs are built for, so models could scale to datasets and parameter counts that recurrent training could never reach. Short paths: any two tokens interact in one attention step rather than through a chain of intermediate states, so long-range dependencies — a pronoun and its antecedent forty words earlier, a function call and its definition pages away — become easy to represent. Flexibility: the same block works for text, images split into patches, audio frames, or protein residues, because it only assumes a set of vectors with positions. The price is that attention compares every token with every other, a quadratic cost in sequence length that still shapes context-window economics today.
+
+## Tokens and embeddings: turning text into vectors
+
+Transformers do not read characters or words; they read tokens. A tokenizer, typically trained with byte-pair encoding, splits text into subword units frequent enough to be efficient and small enough to cover anything: common words become single tokens, rare words decompose into pieces, and any byte sequence remains representable. A vocabulary of tens or hundreds of thousands of tokens is typical for large models. Each token ID is mapped through an embedding matrix to a dense vector of dimension d_model — perhaps 768 in a small model, several thousand in a frontier one. That vector is the token's initial representation, learned during training so that tokens used in similar contexts end up with similar geometry.
+
+Two consequences follow that users feel directly. First, tokenization is why language models struggle with counting letters, spelling, and arithmetic on digits: the model sees chunks, not characters, and numbers may split inconsistently. Second, context limits and pricing are denominated in tokens, so estimating the size of a document means estimating its token count. As a rough intuition you can [count the words in a passage](https://meridianparagon.com/word-counter) and expect English prose to produce somewhat more tokens than words, with code and non-English text producing more still. Many practical tools live in the [AI tools](https://meridianparagon.com/category/ai-tools) category for exactly this kind of estimation and text handling.
+
+Embeddings alone carry no order: "dog bites man" and "man bites dog" would be the same bag of vectors. The original Transformer added sinusoidal positional encodings to the embeddings, giving each position a unique, smooth signature the model could use to compute relative distances. Modern models more often use learned position embeddings or, most commonly now, rotary position embeddings (RoPE), which rotate query and key vectors by position-dependent angles so that attention scores naturally depend on relative distance. RoPE's extrapolation behavior is a major reason context windows have grown from thousands to hundreds of thousands of tokens.
+
+## Self-attention: queries, keys, and values
+
+Self-attention begins by projecting each token's vector into three roles. The query expresses what this token is looking for. The key expresses what this token offers or advertises. The value carries the information this token will actually contribute if attended to. All three are learned linear transformations of the same input, which is why it is called self-attention: the sequence attends to itself.
+
+Compatibility between a query and every key is measured by a dot product, scaled by the square root of the key dimension to keep values in a range where softmax behaves well. Softmax turns those scores into weights that sum to one, and the output for each token is the weighted sum of all value vectors. In matrix form, with Q, K, and V stacking the projections for all positions, the whole operation is one compact expression:
+
+```text
+Attention(Q, K, V) = softmax(Q K^T / sqrt(d_k)) V
+```
+
+A concrete intuition helps. In "The animal didn't cross the street because it was too tired," the token "it" needs to resolve to "animal." Its query can learn to match keys of plausible antecedents, attend strongly to "animal," and absorb value information that makes the representation of "it" animal-like for later layers. Different layers refine this: early layers often track local syntax and position, middle layers build semantic relationships, and later layers prepare predictions. Interpretability research has found individual heads that copy tokens, attend to the previous token, or implement induction — finding a pattern that occurred before and predicting what followed it last time — a mechanism believed to underlie much of in-context learning.
+
+For decoder models that generate text, a causal mask prevents each position from attending to future tokens, preserving the left-to-right prediction task. Encoder models, such as BERT, attend bidirectionally and are trained to understand rather than generate. Encoder-decoder models, such as the original translation Transformer and T5, let the decoder attend both to its own past and, through cross-attention, to the encoder's representation of the input.
+
+## Multi-head attention and the full block
+
+A single attention pattern per layer would force every relationship into one mixture. Multi-head attention instead splits the representation into several heads, each with its own query, key, and value projections operating in a lower-dimensional subspace. One head can track syntactic subjects, another nearby tokens, another repeated names, another punctuation boundaries — simultaneously, in the same layer. Head outputs are concatenated and projected back to d_model. The total computation is similar to one large attention, but the representational richness is far greater.
+
+Attention alone, however, only mixes information between tokens; it does not deeply transform each token's representation. That job belongs to the position-wise feed-forward network: two linear layers with a nonlinearity between them, applied identically and independently to every token, usually expanding to four times d_model in the hidden layer. A useful mental model is that attention routes information while the feed-forward network computes with it, and a large share of a model's stored knowledge appears to live in those feed-forward weights. Modern variants replace the classic ReLU or GELU with gated units such as SwiGLU, which improve quality per parameter.
+
+Each sublayer is wrapped in a residual connection — the input is added back to the sublayer output — and layer normalization. Residuals create an information highway through dozens or hundreds of blocks, letting gradients flow and letting each block learn a refinement rather than a complete replacement. Pre-normalization, where normalization is applied before each sublayer, has largely replaced the original post-normalization because it trains far more stably at depth. Stack these blocks, add a final normalization and an output projection to vocabulary logits, and you have a language model.
+
+| Component | Function | Key design choices |
+| --- | --- | --- |
+| Token embedding | Map token IDs to vectors | Vocabulary size, d_model |
+| Positional scheme | Inject order information | Sinusoidal, learned, RoPE, ALiBi |
+| Multi-head attention | Route information between tokens | Heads, head dimension, causal mask |
+| Feed-forward network | Transform each token | Expansion ratio, GELU vs SwiGLU |
+| Residual + norm | Stable deep stacking | Pre-norm vs post-norm |
+| Output head | Predict next-token logits | Weight tying with embeddings |
+
+A minimal attention implementation in PyTorch shows how little code the core idea needs:
+
+```python
+import math
+import torch
+import torch.nn.functional as F
+
+def scaled_dot_product_attention(q, k, v, causal=True):
+    # q, k, v: (batch, heads, seq_len, head_dim)
+    scores = q @ k.transpose(-2, -1) / math.sqrt(q.size(-1))
+    if causal:
+        seq = q.size(-2)
+        mask = torch.triu(torch.ones(seq, seq, dtype=torch.bool), diagonal=1)
+        scores = scores.masked_fill(mask, float("-inf"))
+    weights = F.softmax(scores, dim=-1)
+    return weights @ v
+```
+
+Production implementations add fused kernels such as FlashAttention, which compute the same result while avoiding materializing the full seq-by-seq score matrix in slow memory — an IO-aware optimization that made long contexts practical without changing the mathematics at all.
+
+## The three families and what each is for
+
+Encoder-only models read the whole input bidirectionally and excel at understanding tasks: classification, retrieval embeddings, named-entity recognition, and reranking. Decoder-only models predict the next token causally and dominate generation, because the same architecture trains on raw text at enormous scale and then continues any prompt. Encoder-decoder models suit structured transformation — translation, summarization with a distinct source — but have lost ground to decoder-only models prompted to do the same work. Vision Transformers apply the identical block to image patches, and multimodal models connect such encoders to language decoders, which is why one architecture now underlies text, image, audio, and video systems alike.
+
+| Family | Attention pattern | Strengths | Examples of use |
+| --- | --- | --- | --- |
+| Encoder-only | Bidirectional | Understanding, embeddings | Search, classification, retrieval |
+| Decoder-only | Causal | Generation, in-context learning | Chat, code, agents |
+| Encoder-decoder | Causal + cross-attention | Source-to-target mapping | Translation, summarization |
+
+## Training: next-token prediction at scale
+
+Decoder Transformers are usually pretrained with a single, deceptively simple objective: predict the next token, given all previous tokens, across trillions of tokens of text and code. Every position provides a training signal simultaneously thanks to the causal mask, which makes the objective extraordinarily data-efficient. Scaling laws describe how loss falls predictably as parameters, data, and compute grow, and those laws turned model development into an engineering discipline of allocating budgets along known curves. After pretraining, instruction tuning on curated demonstrations and preference optimization from human or AI feedback shape the raw predictor into an assistant that follows requests and refuses some of them.
+
+The same training explains the failure modes. A next-token predictor optimizes plausibility, not truth, so it can hallucinate fluent falsehoods, especially where training data was sparse or contradictory. It has no persistent memory beyond its context window, no direct access to current facts unless tools or retrieval provide them, and its reasoning is bounded by the computation each token receives. Retrieval-augmented generation, tool use, and longer contexts are best understood as scaffolding around these architectural facts rather than replacements for the architecture.
+
+<Callout title="Why context length is expensive">
+Attention compares every token with every other, so doubling sequence length roughly quadruples attention compute and doubles the KV cache. Long-context features are therefore an economic decision as much as a modeling one, and techniques that compress or share keys and values directly cut serving costs.
+</Callout>
+
+## Inference: the KV cache and memory bandwidth
+
+Generation is autoregressive: one token at a time, each new token attending to everything before it. Recomputing keys and values for the whole prefix at every step would be wasteful, so inference engines cache them — the KV cache — and each step computes attention for a single new query against cached keys. The bottleneck then becomes memory bandwidth: producing each token requires streaming the model's weights and a growing cache from GPU memory, while arithmetic units sit comparatively idle. That is why batching many requests together improves throughput so dramatically, why quantization to 8-bit or 4-bit weights speeds generation, and why grouped-query attention — sharing key and value heads among several query heads — is now standard: it shrinks the cache severalfold with minimal quality loss.
+
+When comparing model outputs during evaluation, small tooling helps keep experiments honest: you can [diff two generations line by line](https://meridianparagon.com/text-diff) to see exactly where a prompt or temperature change altered behavior, rather than eyeballing paragraphs. Disciplined evaluation matters because intuition about which output "feels better" is a notoriously unreliable guide at scale.
+
+## Efficiency frontiers and modern variants
+
+A decade of research has attacked the quadratic cost and the parameter budget from many angles. FlashAttention optimizes memory movement exactly. Sliding-window and sparse attention restrict each token to a neighborhood plus selected global tokens. Linear-attention and state-space hybrids approximate attention with recurrent state for very long sequences, trading exact recall for efficiency. Mixture-of-experts layers replace one feed-forward network with many experts and a router that activates only a few per token, multiplying total parameters while holding per-token compute nearly flat — the design behind many current frontier models. Speculative decoding uses a small draft model to propose tokens that the large model verifies in parallel, cutting latency without changing outputs.
+
+Yet the center holds. Nearly every variant preserves the essential move of 2017: learned, content-based routing of information between positions, computed with dense matrix algebra that hardware loves. Even architectures marketed as Transformer successors tend to benchmark themselves against attention and borrow its surrounding machinery of embeddings, residuals, and normalization.
+
+<Callout title="Attention is routing, not understanding" tone="orange">
+Attention weights show where information flowed, not necessarily why a model decided something. Treat attention maps as clues for debugging, not as explanations of reasoning — the computation also lives in values, feed-forward layers, and dozens of interacting heads.
+</Callout>
+
+## Conclusion
+
+The Transformer succeeded because it replaced sequential memory with direct, parallel, content-based interaction between tokens, and because that design scales with data, parameters, and hardware in a predictable way. Queries, keys, and values implement a differentiable lookup; multi-head attention runs many such lookups at once; feed-forward layers compute over what attention routed; residuals and normalization let the stack grow deep; and next-token training turns the whole machine into a general-purpose learner. Its costs — quadratic attention, a hungry KV cache, tokenization quirks, and plausibility-driven hallucination — are the shadows of the same choices. Learn to see those trade-offs clearly, and modern AI stops looking like magic and starts looking like what it is: an elegant architecture, engineered at enormous scale, whose strengths and limits both follow from attention being, very nearly, all you need.
+
+<ToolBox tools={[{name:'Word Counter', href:'https://meridianparagon.com/word-counter', note:'Estimate document length before token budgeting'}, {name:'Text Diff', href:'https://meridianparagon.com/text-diff', note:'Compare model outputs precisely during evaluation'}, {name:'Text Summarizer', href:'https://meridianparagon.com/text-summarizer', note:'Condense long passages to fit a context window'}, {name:'JSON Formatter', href:'https://meridianparagon.com/json-formatter', note:'Inspect structured model outputs and tool calls'}, {name:'Code Beautifier', href:'https://meridianparagon.com/code-beautifier', note:'Clean up generated code before running it'}]} />
